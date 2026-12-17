@@ -155,3 +155,21 @@ fn run(args: Args) -> io::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[test]
+fn invalid_options_fail_before_terminal_initialization() {
+    use clap::error::ErrorKind;
+    for (args, kind) in [
+        (vec!["--view", "invalid"], ErrorKind::ValueValidation),
+        (vec!["--theme"], ErrorKind::InvalidValue),
+        (vec!["--no-gpu", "--no-gpu"], ErrorKind::ArgumentConflict),
+        (vec!["--unknown"], ErrorKind::UnknownArgument),
+    ] {
+        let error = Args::try_parse_from(std::iter::once("norra").chain(args))
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), kind, "{error}");
+        assert_eq!(error.exit_code(), 2);
+    }
+}

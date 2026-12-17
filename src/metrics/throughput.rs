@@ -236,4 +236,49 @@ mod tests {
         assert_eq!(reset.bytes_per_second, Some([1, 0]));
         assert_eq!(reset.history, [vec![100], vec![0]]);
     }
+
+    #[test]
+    fn rates_and_totals_saturate_without_wrapping() {
+        assert_eq!(
+            delta_rates([u64::MAX, 1], [0, 0], Duration::from_nanos(1)),
+            Some([u64::MAX, 1_000_000_000])
+        );
+        assert_eq!(delta_rates([1, 1], [0, 0], Duration::ZERO), None);
+        assert_eq!(add([u64::MAX, 1], [1, u64::MAX]), [u64::MAX; 2]);
+    }
+
+    #[test]
+    fn counter_reset_clears_history_and_uses_a_new_baseline() {
+        let start = Instant::now();
+        for disk in [false, true] {
+            let mut collector = Collector::default();
+            let mut sample = |seconds, bytes| {
+                let counters = IoCounters {
+                    bytes,
+                    operations: disk.then_some(bytes),
+                };
+                collector.update(
+                    BTreeMap::from([("device".into(), counters)]),
+                    start + Duration::from_secs(seconds),
+                    |_| true,
+                    None,
+                )
+            };
+            sample(0, [10, 10]);
+            assert_eq!(
+                sample(1, [20, 30]).all.unwrap().bytes_per_second,
+                Some([10, 20])
+            );
+            let reset = sample(2, [1, 40]);
+            for row in [reset.active().unwrap(), reset.all.as_ref().unwrap()] {
+                assert_eq!(row.bytes_per_second, None);
+                assert_eq!(row.iops, None);
+                assert!(row.history.iter().all(Vec::is_empty));
+            }
+            let next = sample(3, [4, 46]).all.unwrap();
+            assert_eq!(next.bytes_per_second, Some([3, 6]));
+            assert_eq!(next.iops, disk.then_some([3.0, 6.0]));
+            assert_eq!(next.history, [vec![50], vec![100]]);
+        }
+    }
 }

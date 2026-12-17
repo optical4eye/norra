@@ -109,3 +109,14 @@ pub fn send_signal(id: ProcessId, signal: ProcessSignal) -> io::Result<()> {
 fn root_account_name_is_read_from_the_supplied_buffer() {
     assert_eq!(account_name(0).as_deref(), Some("root"));
 }
+
+#[cfg(test)]
+#[test]
+fn signals_reject_protected_pids_and_missing_identity() {
+    for signal in [ProcessSignal::Term, ProcessSignal::Kill] {
+        for (pid, started) in [(0, 1), (1, 1), (std::process::id(), 1), (42, 0)] {
+            let error = send_signal(ProcessId { pid, started }, signal).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        }
+    }
+}

@@ -365,6 +365,7 @@ mod tests {
         app.save_preferences();
         assert_eq!(app.navigation.display.theme, Theme::Norra);
         assert!(config::load(&path)? == Config::default());
+        fs::remove_file(path.with_added_extension("lock"))?;
         fs::remove_file(path)
     }
 

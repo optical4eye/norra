@@ -47,6 +47,11 @@ The config file is written with owner-only permissions. Existing positional
 column lists are read automatically. Changing process preferences saves named
 columns under `[processes.columns]`. PID and command are always visible.
 
+When several instances are open, Norra merges changes to different settings.
+For the same setting, the last save wins. A sibling file named `config.toml.lock`
+coordinates writes. If the config is a symlink, Norra updates its target and
+keeps the link intact. The target must exist.
+
 ## Themes
 
 Norra is the default dark theme. Open Settings with `,`, select Theme and use
@@ -65,41 +70,10 @@ norra --theme ember
 ## Compatibility and metrics
 
 Norra targets macOS 27 on Apple Silicon. The preview has been exercised on
-macOS 27.3. Hardware sensor coverage across Apple Silicon generations is
+macOS 27 Hardware sensor coverage across Apple Silicon generations is
 still being verified.
-
-On Apple Silicon, the [macmon library](https://github.com/vladkens/macmon)
-provides per-tier and per-core active residency, GPU activity, memory pressure,
-and available frequency, temperature and power readings without sudo. The
-Overview CPU frequency is the highest reported tier frequency. When the
-library cannot distinguish a missing counter from an idle reading, Norra shows
-the field as unavailable. Hardware counters rely on macOS interfaces that can
-vary across models and OS versions. See the [macmon license](macmon-LICENSE).
-
-Overview shows the local clock, thread count and the number of processes with
-at least one running thread. A ≥ prefix marks a partial count. Press `2` to
-inspect all cores. If swap statistics are unavailable, Overview omits the
-swap card. Chart time ranges use the sample timestamps. If updates
-stop, Norra warns about stale readings and disables signalling until fresh
-data arrives. It retries the main collector after five seconds and the Apple
-hardware collector after 30 seconds if either disconnects.
-
-Network All sums physical-facing Ethernet and Wi-Fi interfaces, excluding
-tunnel and bridge overlays. Disk All sums physical disk counters. The separate
-APFS section reports mounted volume capacity as provided by macOS, including
-shared space. Volume capacity is never summed across mounts.
 
 ## Acknowledgments
 
 Thanks to Vlad Kens and the macmon contributors for their work on Apple Silicon
 monitoring and for the library Norra uses to read hardware metrics. [macmon on GitHub](https://github.com/vladkens/macmon)
-
-## Development
-
-GitHub Actions runs formatting checks, Clippy, tests, dependency audits and release builds
-with the pinned Rust toolchain on macOS 27 runners with Apple Silicon.
-For a stable tag matching Cargo.toml, the release workflow publishes the ARM64
-archive with both licenses and a separate `SHA256SUMS` file to GitHub Releases.
-The tap checks for updates every six hours and also supports manual updates.
-
-The local Docker and Make setup stays in the maintainer's working copy.

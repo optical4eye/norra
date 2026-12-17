@@ -754,3 +754,38 @@ fn history_uses_actual_sample_times_across_interval_changes() {
     };
     assert!(screen_with(80, 24, &overview_state(), &nav, Some(&snapshot)).contains("Last 7s"));
 }
+
+#[test]
+fn repeated_resizes_restore_each_view_without_stale_cells() {
+    let snapshot = fixtures::snapshot();
+    let state = overview_state();
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    for (_, label, view) in VIEWS {
+        let nav = Navigation {
+            view,
+            ..Default::default()
+        };
+        let draw = |frame: &mut ratatui::Frame| {
+            overview::render_screen(frame, &state, &nav, Some(&snapshot))
+        };
+        terminal.draw(draw).unwrap();
+        let original = terminal.backend().buffer().clone();
+        for (width, height) in [
+            (72, 22),
+            (1, 1),
+            (80, 24),
+            (15, 3),
+            (160, 50),
+            (71, 21),
+            (120, 40),
+        ] {
+            terminal.backend_mut().resize(width, height);
+            terminal.draw(draw).unwrap();
+            assert_eq!(
+                terminal.backend().buffer().content().len(),
+                usize::from(width) * usize::from(height)
+            );
+        }
+        assert_eq!(terminal.backend().buffer(), &original, "{label}");
+    }
+}

@@ -372,4 +372,23 @@ mod tests {
         ui.query.clear();
         assert_eq!(pids(&ui, &snapshot), [12, 20, 31, 43]);
     }
+
+    #[test]
+    fn cached_rows_track_process_replacement_and_removal() {
+        let mut data = snapshot();
+        let mut ui = ProcessUi::default();
+        ui.preferences.sort = Sort::Command;
+        ui.query = "alpha".into();
+        assert_eq!(pids(&ui, &data), [12, 20]);
+        data.processes.remove(2);
+        assert_eq!(pids(&ui, &data), [20]);
+        data.processes[1].id.started += 1;
+        data.processes[1].command = "new".into();
+        data.processes[0].command = "Alpha".into();
+        data.sampled_at = data.sampled_at.map(|t| t + Duration::from_secs(1));
+        assert_eq!(pids(&ui, &data), [31]);
+        data.sampled_at = None;
+        data.processes[0].command.clear();
+        assert_eq!(items(&ui, &data).len(), 0);
+    }
 }

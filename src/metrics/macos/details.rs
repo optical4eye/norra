@@ -39,26 +39,22 @@ unsafe extern "C" {
 }
 
 /// # Safety
-/// A non-null address must have a readable length byte and at least that
-/// many initialized bytes in Darwin sockaddr layout.
+/// A non-null pointer must have a readable sa_len byte and cover the
+/// declared record. Its family and IP bytes must be initialized if present.
 unsafe fn interface_ip(address: *const libc::sockaddr) -> Option<IpAddr> {
-    // Read only sa_len until we know the family byte is present.
     let bytes = address.cast::<u8>();
     let len = usize::from(unsafe { bytes.as_ref() }.copied()?);
     if len < 2 {
         return None;
     }
-    // Darwin stores sa_family immediately after sa_len. The concrete
-    // address may be unaligned in the variable-length interface list.
-    match i32::from(unsafe { bytes.add(1).read() }) {
-        libc::AF_INET if len >= size_of::<libc::sockaddr_in>() => {
-            let addr = unsafe { address.cast::<libc::sockaddr_in>().read_unaligned() };
-            Some(Ipv4Addr::from(addr.sin_addr.s_addr.to_ne_bytes()).into())
-        }
-        libc::AF_INET6 if len >= size_of::<libc::sockaddr_in6>() => {
-            let addr = unsafe { address.cast::<libc::sockaddr_in6>().read_unaligned() };
-            Some(Ipv6Addr::from(addr.sin6_addr.s6_addr).into())
-        }
+    // Darwin starts each record with sa_len and sa_family. Only borrow
+    // the IP octets, without reading padding or assuming struct alignment.
+    let header = unsafe { slice::from_raw_parts(bytes, 2) };
+    let range = super::ip_octets(header[1], len)?;
+    let octets = unsafe { slice::from_raw_parts(bytes.add(range.start), range.len()) };
+    match octets.len() {
+        4 => Some(Ipv4Addr::from(<[u8; 4]>::try_from(octets).ok()?).into()),
+        16 => Some(Ipv6Addr::from(<[u8; 16]>::try_from(octets).ok()?).into()),
         _ => None,
     }
 }

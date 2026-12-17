@@ -95,6 +95,21 @@ fn route_counters(mut table: &[u8]) -> Vec<(u16, [u64; 2], u64)> {
     out
 }
 
+fn ip_octets(family: u8, len: usize) -> Option<std::ops::Range<usize>> {
+    use std::mem::offset_of;
+
+    let (offset, size) = match i32::from(family) {
+        libc::AF_INET if len >= size_of::<libc::sockaddr_in>() => {
+            (offset_of!(libc::sockaddr_in, sin_addr), 4)
+        }
+        libc::AF_INET6 if len >= size_of::<libc::sockaddr_in6>() => {
+            (offset_of!(libc::sockaddr_in6, sin6_addr), 16)
+        }
+        _ => return None,
+    };
+    (offset + size <= len).then_some(offset..offset + size)
+}
+
 fn interface_counters(record: &[u8]) -> Option<[u64; 2]> {
     // Darwin ifmibdata embeds if_data64 at byte 52 (4-byte packing).
     // Accept extra trailing fields, while requiring both byte counters.
@@ -521,6 +536,21 @@ mod tests {
         };
         let data = [record(1, 0x8), record(4, 0), vec![3, 0, 5, 0x12]].concat();
         assert_eq!(route_counters(&data), [(4, [0x1_0000_1234, 43], 0)]);
+    }
+
+    #[test]
+    fn only_complete_ip_records_expose_address_bytes() {
+        for (family, size, range) in [
+            (libc::AF_INET, size_of::<libc::sockaddr_in>(), 4..8),
+            (libc::AF_INET6, size_of::<libc::sockaddr_in6>(), 8..24),
+        ] {
+            for len in 0..size {
+                assert_eq!(ip_octets(family as u8, len), None);
+            }
+            assert_eq!(ip_octets(family as u8, size), Some(range.clone()));
+            assert_eq!(ip_octets(family as u8, 255), Some(range));
+        }
+        assert_eq!(ip_octets(255, 255), None);
     }
 
     #[test]

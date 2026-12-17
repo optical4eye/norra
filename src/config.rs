@@ -126,43 +126,63 @@ pub fn save(path: &Path, previous: Config, current: Config) -> io::Result<()> {
     if previous == current {
         return Ok(());
     }
-    let mut document = read(path)?;
-    parse(&document)?;
-    if previous.display != current.display {
-        let display = current.display;
-        update(
-            &mut document,
-            "display",
-            [
-                ("terminal_background", value(display.terminal_background)),
-                ("refresh_ms", value(display.refresh_ms as i64)),
-                ("fahrenheit", value(display.fahrenheit)),
-                ("temperatures", value(display.temperatures)),
-                ("cpu_cores", value(display.cpu_cores)),
-                ("gpu", value(display.gpu)),
-            ],
-        );
+    // Resolve links before replacing the file. A dangling link is an error.
+    let path = match fs::symlink_metadata(path) {
+        Ok(_) => fs::canonicalize(path)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => path.to_owned(),
+        Err(e) => return Err(e),
+    };
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
     }
-    if previous.display.theme != current.display.theme {
-        update(
-            &mut document,
-            "display",
-            [("theme", value(current.display.theme.key()))],
-        );
+    // A rename replaces the config inode. Lock a stable sibling through the
+    // entire read/merge/write so two instances cannot lose each other's edits.
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path.with_added_extension("lock"))?;
+    lock.lock()?;
+    let mut document = read(&path)?;
+    let latest = parse(&document)?;
+    let old = previous.display;
+    let new = current.display;
+    if old != new {
+        let table = section(&mut document, "display");
+        for (key, before, after) in [
+            (
+                "terminal_background",
+                old.terminal_background,
+                new.terminal_background,
+            ),
+            ("fahrenheit", old.fahrenheit, new.fahrenheit),
+            ("temperatures", old.temperatures, new.temperatures),
+            ("cpu_cores", old.cpu_cores, new.cpu_cores),
+            ("gpu", old.gpu, new.gpu),
+        ] {
+            if before != after {
+                set_value(table, key, value(after));
+            }
+        }
+        if old.refresh_ms != new.refresh_ms {
+            set_value(table, "refresh_ms", value(new.refresh_ms as i64));
+        }
+        if old.theme != new.theme {
+            set_value(table, "theme", value(new.theme.key()));
+        }
     }
-    if previous.processes != current.processes {
-        let prefs = current.processes;
-        update(
-            &mut document,
-            "processes",
-            [
-                ("sort", value(prefs.sort.label())),
-                ("descending", value(prefs.descending)),
-            ],
-        );
-        let table = document["processes"]
-            .as_table_like_mut()
-            .expect("validated table");
+    let old = previous.processes;
+    let new = current.processes;
+    if old != new {
+        let table = section(&mut document, "processes");
+        if old.sort != new.sort {
+            set_value(table, "sort", value(new.sort.label()));
+        }
+        if old.descending != new.descending {
+            set_value(table, "descending", value(new.descending));
+        }
         if !table.get("columns").is_some_and(Item::is_table_like) {
             table.insert("columns", Item::Table(Table::new()));
         }
@@ -171,26 +191,26 @@ pub fn save(path: &Path, previous: Config, current: Config) -> io::Result<()> {
             .and_then(Item::as_table_like_mut)
             .expect("named columns");
         for (i, key) in COLUMN_KEYS.iter().enumerate() {
-            set_value(columns, key, value(prefs.columns[i + 1]));
+            let index = i + 1;
+            let visible = if old.columns[index] != new.columns[index] {
+                new.columns[index]
+            } else {
+                latest.processes.columns[index]
+            };
+            set_value(columns, key, value(visible));
         }
     }
-    write(path, &document.to_string())
+    write(&path, &document.to_string())
 }
 
-fn update<'a>(
-    document: &mut DocumentMut,
-    name: &str,
-    values: impl IntoIterator<Item = (&'a str, Item)>,
-) {
-    let table = document
+fn section<'a>(document: &'a mut DocumentMut, name: &str) -> &'a mut dyn TableLike {
+    document
         .entry(name)
         .or_insert(Item::Table(Table::new()))
         .as_table_like_mut()
-        .expect("validated config table");
-    for (key, item) in values {
-        set_value(table, key, item);
-    }
+        .expect("validated config table")
 }
+
 fn set_value(table: &mut dyn TableLike, key: &str, mut item: Item) {
     if let Some(existing) = table.get(key).and_then(Item::as_value)
         && let Some(replacement) = item.as_value_mut()
@@ -205,7 +225,6 @@ fn write(path: &Path, content: &str) -> io::Result<()> {
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(directory)?;
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -256,6 +275,7 @@ mod tests {
         fs::write(&path, "[processes.columns]\nfuture=true")?;
         save(&path, Config::default(), config)?;
         assert!(fs::read_to_string(&path)?.contains("future=true"));
+        fs::remove_file(path.with_added_extension("lock"))?;
         fs::remove_file(path)
     }
 
@@ -299,7 +319,67 @@ mod tests {
             io::ErrorKind::InvalidData
         );
         assert_eq!(fs::read_to_string(&path)?, malformed);
+        fs::remove_file(path.with_added_extension("lock"))?;
         fs::remove_file(path)?;
         fs::remove_dir(directory)
+    }
+
+    #[test]
+    fn concurrent_sessions_merge_independent_changes() -> io::Result<()> {
+        let path = env::temp_dir().join(format!("norra-merge-{}.toml", std::process::id()));
+        fs::write(&path, "# keep this comment\n[display]\ngpu = true\n")?;
+        let initial = load(&path)?;
+        let mut first = initial;
+        first.display.fahrenheit = true;
+        first.processes.columns[1] = false;
+        first.processes.sort = Sort::Pid;
+        let mut second = initial;
+        second.display.theme = crate::Theme::Nord;
+        second.processes.columns[2] = false;
+        second.processes.descending = false;
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let a = scope.spawn(|| {
+                barrier.wait();
+                save(&path, initial, first)
+            });
+            barrier.wait();
+            save(&path, initial, second)?;
+            a.join().unwrap()
+        })?;
+        let merged = load(&path)?;
+        assert!(merged.display.fahrenheit);
+        assert_eq!(merged.display.theme, crate::Theme::Nord);
+        assert_eq!(merged.processes.sort, Sort::Pid);
+        assert!(!merged.processes.descending);
+        assert_eq!(&merged.processes.columns[1..3], &[false, false]);
+        assert!(fs::read_to_string(&path)?.contains("# keep this comment"));
+        fs::remove_file(path.with_added_extension("lock"))?;
+        fs::remove_file(path)
+    }
+
+    #[test]
+    fn saving_through_a_relative_link_preserves_it_and_rejects_dangling_links() -> io::Result<()> {
+        let dir = env::temp_dir().join(format!("norra-links-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let path = dir.join("config.toml");
+        let target = dir.join("settings.toml");
+        std::os::unix::fs::symlink("settings.toml", &path)?;
+        let initial = Config::default();
+        let mut new = initial;
+        new.display.theme = crate::Theme::Ember;
+        assert_eq!(
+            save(&path, initial, new).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert!(path.is_symlink());
+        fs::write(&target, "# settings\n")?;
+        save(&path, initial, new)?;
+        assert_eq!(fs::read_link(&path)?, Path::new("settings.toml"));
+        assert!(load(&target)? == new);
+        fs::remove_file(target.with_added_extension("lock"))?;
+        fs::remove_file(target)?;
+        fs::remove_file(path)?;
+        fs::remove_dir(dir)
     }
 }
