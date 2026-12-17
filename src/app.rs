@@ -301,6 +301,7 @@ mod tests {
 
     fn test_app() -> App {
         App::new(Args {
+            command: None,
             theme: None,
             no_gpu: false,
             view: None,

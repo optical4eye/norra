@@ -1,22 +1,19 @@
 use std::{
-    io::{self, IsTerminal},
+    io::{self, IsTerminal, Write},
     panic::{self, AssertUnwindSafe},
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use clap::Parser;
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum, ValueHint};
 use crossterm::{
     cursor::Show,
     event::{self, DisableBracketedPaste, EnableBracketedPaste},
     execute,
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
-use norra::{
-    interaction::{VIEWS, View},
-    overview,
-};
+use norra::{interaction::View, overview};
 mod app;
 mod stream;
 use app::App;
@@ -24,8 +21,16 @@ use ratatui::{Terminal, backend::CrosstermBackend};
 use stream::Stream;
 
 #[derive(Parser)]
-#[command(version, about)]
+#[command(
+    version,
+    about,
+    disable_help_subcommand = true,
+    args_conflicts_with_subcommands = true
+)]
 struct Args {
+    #[command(subcommand)]
+    command: Option<Command>,
+
     /// Override the saved color theme for this session.
     #[arg(long, value_enum)]
     theme: Option<norra::Theme>,
@@ -35,26 +40,61 @@ struct Args {
     no_gpu: bool,
 
     /// Path to the TOML configuration file.
-    #[arg(long)]
+    #[arg(long, value_hint = ValueHint::FilePath)]
     config: Option<PathBuf>,
 
     /// Start in the named view.
-    #[arg(long, value_parser = parse_view, value_name = "VIEW")]
+    #[arg(long, value_enum, ignore_case = true)]
     view: Option<View>,
 }
 
-fn parse_view(name: &str) -> Result<View, String> {
-    VIEWS
-        .iter()
-        .find_map(|&(_, label, view)| label.eq_ignore_ascii_case(name).then_some(view))
-        .ok_or_else(|| {
-            let names = VIEWS.map(|(_, label, _)| label.to_ascii_lowercase());
-            format!("expected one of {}", names.join(", "))
-        })
+#[derive(Subcommand)]
+enum Command {
+    /// Write a shell completion script to stdout.
+    Completions { shell: Shell },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Shell {
+    Bash,
+    Zsh,
+    Fish,
+}
+
+fn completions(shell: Shell) -> io::Result<()> {
+    let mut command = Args::command();
+    let mut script = Vec::new();
+    let generator = match shell {
+        Shell::Bash => clap_complete::Shell::Bash,
+        Shell::Zsh => clap_complete::Shell::Zsh,
+        Shell::Fish => {
+            // Fish's subcommand helper rejects unfinished options such as
+            // "--view " and does not complete positional arguments.
+            command = clap::Command::new("norra")
+                .version(env!("CARGO_PKG_VERSION"))
+                .args(command.get_arguments().cloned());
+            clap_complete::Shell::Fish
+        }
+    };
+    clap_complete::generate(generator, &mut command, "norra", &mut script);
+    if matches!(shell, Shell::Fish) {
+        writeln!(
+            script,
+            "complete -c norra -f -n '__fish_use_subcommand' -a completions"
+        )?;
+        writeln!(
+            script,
+            "complete -c norra -f -n '__fish_seen_subcommand_from completions' -a 'bash zsh fish'"
+        )?;
+    }
+    io::stdout().lock().write_all(&script)
 }
 
 fn main() -> io::Result<()> {
     let args = Args::parse();
+    if let Some(Command::Completions { shell }) = args.command {
+        return completions(shell);
+    }
     if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -161,7 +201,7 @@ fn run(args: Args) -> io::Result<()> {
 fn invalid_options_fail_before_terminal_initialization() {
     use clap::error::ErrorKind;
     for (args, kind) in [
-        (vec!["--view", "invalid"], ErrorKind::ValueValidation),
+        (vec!["--view", "invalid"], ErrorKind::InvalidValue),
         (vec!["--theme"], ErrorKind::InvalidValue),
         (vec!["--no-gpu", "--no-gpu"], ErrorKind::ArgumentConflict),
         (vec!["--unknown"], ErrorKind::UnknownArgument),
@@ -171,5 +211,16 @@ fn invalid_options_fail_before_terminal_initialization() {
             .unwrap();
         assert_eq!(error.kind(), kind, "{error}");
         assert_eq!(error.exit_code(), 2);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn view_names_accept_ui_labels_and_lowercase() {
+    for (_, label, view) in norra::interaction::VIEWS {
+        for name in [label, &label.to_ascii_lowercase()] {
+            let args = Args::try_parse_from(["norra", "--view", name]).unwrap();
+            assert_eq!(args.view, Some(view));
+        }
     }
 }
