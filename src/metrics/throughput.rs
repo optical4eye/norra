@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::HISTORY_LENGTH;
+use super::{HISTORY_LENGTH, Throughput, Throughputs};
 
 #[derive(Clone, Copy)]
 pub(super) struct IoCounters {
@@ -17,27 +17,6 @@ impl From<[u64; 2]> for IoCounters {
             bytes,
             operations: None,
         }
-    }
-}
-
-pub struct Throughput {
-    pub device: String,
-    pub total_bytes: [u64; 2],
-    pub bytes_per_second: Option<[u64; 2]>,
-    pub iops: Option<[f64; 2]>,
-    pub history: [Vec<u8>; 2],
-}
-
-#[derive(Default)]
-pub struct Throughputs {
-    pub devices: Vec<Throughput>,
-    pub all: Option<Throughput>,
-    pub active: Option<usize>,
-}
-
-impl Throughputs {
-    pub fn active(&self) -> Option<&Throughput> {
-        self.active.and_then(|index| self.devices.get(index))
     }
 }
 
@@ -57,29 +36,6 @@ struct Device {
 }
 
 impl Collector {
-    #[cfg(target_os = "linux")]
-    pub(super) fn network(&mut self) -> Throughputs {
-        let text = std::fs::read_to_string("/proc/net/dev").unwrap_or_default();
-        self.update(
-            parse_network(&text),
-            Instant::now(),
-            |name| name.starts_with("eth") || name.starts_with("en") || name.starts_with("wl"),
-            None,
-        )
-    }
-
-    #[cfg(target_os = "linux")]
-    pub(super) fn disk(&mut self) -> Throughputs {
-        let text = std::fs::read_to_string("/proc/diskstats").unwrap_or_default();
-        let devices = parse_disk(&text)
-            .filter(|(name, _)| {
-                std::fs::read_link(format!("/sys/block/{name}"))
-                    .is_ok_and(|path| !path.components().any(|part| part.as_os_str() == "virtual"))
-            })
-            .collect();
-        self.update(devices, Instant::now(), |_| true, None)
-    }
-
     pub(super) fn update(
         &mut self,
         current: BTreeMap<String, impl Into<IoCounters>>,
@@ -236,52 +192,9 @@ fn delta_rates(counters: [u64; 2], previous: [u64; 2], elapsed: Duration) -> Opt
     Some([rate(0)?, rate(1)?])
 }
 
-#[cfg(target_os = "linux")]
-fn parse_network(text: &str) -> BTreeMap<String, [u64; 2]> {
-    text.lines()
-        .filter_map(|line| {
-            let (name, data) = line.rsplit_once(':')?;
-            let name = name.trim();
-            if name == "lo" || name.is_empty() {
-                return None;
-            }
-            let mut columns = data.split_whitespace();
-            let received = columns.next()?.parse().ok()?;
-            let sent = columns.nth(7)?.parse().ok()?;
-            Some((name.to_owned(), [received, sent]))
-        })
-        .collect()
-}
-
-#[cfg(target_os = "linux")]
-fn parse_disk(text: &str) -> impl Iterator<Item = (String, [u64; 2])> + '_ {
-    text.lines().filter_map(|line| {
-        let mut columns = line.split_whitespace();
-        let name = columns.nth(2)?;
-        let read = columns.nth(2)?.parse::<u64>().ok()?.checked_mul(512)?;
-        let write = columns.nth(3)?.parse::<u64>().ok()?.checked_mul(512)?;
-        Some((name.to_owned(), [read, write]))
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn proc_columns_provide_cumulative_byte_counters() {
-        let network = "lo: 6 0 0 0 0 0 0 0 6 0\neth0: 123 0 0 0 0 0 0 0 987 0";
-        assert_eq!(
-            parse_network(network),
-            BTreeMap::from([("eth0".to_owned(), [123, 987])])
-        );
-        let disk = "8 0 sda 1 2 3 4 5 6 7 8 9 10 11";
-        assert_eq!(
-            parse_disk(disk).next(),
-            Some(("sda".to_owned(), [1536, 3584]))
-        );
-    }
 
     #[test]
     fn rates_use_elapsed_time_and_device_histories_stay_separate() {

@@ -6,8 +6,9 @@ use std::{
 };
 
 use crate::metrics::{
+    ProcessId,
     process_actions::{ProcessDetails, gone},
-    processes::{ProcessId, Reading},
+    processes::Reading,
 };
 
 use libc::{

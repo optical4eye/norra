@@ -1,4 +1,5 @@
-use super::{Counters, CpuTimes, Memory};
+use super::Memory;
+use std::collections::BTreeMap;
 
 #[cfg(target_os = "macos")]
 mod details;
@@ -7,16 +8,36 @@ mod disk;
 #[cfg(target_os = "macos")]
 pub(super) mod processes;
 
+pub(super) struct CpuTimes {
+    pub(super) total: Counters,
+    pub(super) cores: BTreeMap<usize, Counters>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Counters([u64; 4]);
+
+impl Counters {
+    pub(super) fn busy_since(self, previous: Self) -> Option<u8> {
+        let mut total = 0;
+        for (now, before) in self.0.into_iter().zip(previous.0) {
+            total += now.checked_sub(before)?;
+        }
+        // Mach reports user, system, idle, nice in that order.
+        let idle = self.0[2] - previous.0[2];
+        (total > 0).then(|| (((total - idle) * 100 + total / 2) / total) as u8)
+    }
+}
+
 fn cpu_times(ticks: &[[u32; 4]]) -> Option<CpuTimes> {
     if ticks.is_empty() {
         return None;
     }
-    let mut total = [0; 8];
+    let mut total = [0; 4];
     let cores = ticks
         .iter()
         .enumerate()
-        .map(|(index, &[user, system, idle, nice])| {
-            let counters = [user, nice, system, idle, 0, 0, 0, 0].map(u64::from);
+        .map(|(index, ticks)| {
+            let counters = ticks.map(u64::from);
             for (total, count) in total.iter_mut().zip(counters) {
                 *total += count;
             }
@@ -475,6 +496,13 @@ mod tests {
         assert_eq!(after.total.busy_since(before.total), Some(40));
         assert_eq!(after.cores[&0].busy_since(before.cores[&0]), Some(30));
         assert_eq!(after.cores[&1].busy_since(before.cores[&1]), Some(50));
+    }
+
+    #[test]
+    fn mach_cpu_skips_stalled_and_reset_counters() {
+        let previous = Counters([10, 20, 30, 40]);
+        assert_eq!(previous.busy_since(previous), None);
+        assert_eq!(Counters([12, 21, 0, 40]).busy_since(previous), None);
     }
 
     #[test]

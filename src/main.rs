@@ -55,6 +55,12 @@ fn parse_view(name: &str) -> Result<View, String> {
 
 fn main() -> io::Result<()> {
     let args = Args::parse();
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Norra requires macOS on Apple Silicon",
+        ));
+    }
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::other("Norra requires an interactive terminal"));
     }

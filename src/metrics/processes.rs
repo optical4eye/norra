@@ -1,10 +1,6 @@
 use std::{collections::HashMap, time::Instant};
 
-#[derive(Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord)]
-pub struct ProcessId {
-    pub pid: u32,
-    pub started: u64,
-}
+use super::{Process, ProcessId, TaskCounts};
 
 pub(super) struct Reading {
     pub threads: Option<(u32, bool)>,
@@ -16,15 +12,20 @@ pub(super) struct Reading {
     pub disk_bytes: Option<[u64; 2]>,
 }
 
-pub struct Process {
-    pub user: Option<String>,
-    pub id: ProcessId,
-    pub uid: Option<u32>,
-    pub command: String,
-    pub cpu_ns: Option<u64>,
-    pub cpu_percent: Option<f64>,
-    pub memory_bytes: Option<u64>,
-    pub disk_bytes: Option<[u64; 2]>,
+pub(super) fn task_counts(readings: &[Reading]) -> Option<TaskCounts> {
+    let mut measured = 0;
+    let mut threads = 0;
+    let mut running = 0;
+    for (count, active) in readings.iter().filter_map(|r| r.threads) {
+        threads += u64::from(count);
+        running += usize::from(active);
+        measured += 1;
+    }
+    (measured > 0).then_some(TaskCounts {
+        threads,
+        running,
+        partial: measured < readings.len(),
+    })
 }
 
 #[derive(Default)]
@@ -81,9 +82,8 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    #[test]
-    fn rates_sort_measured_processes_and_reset_on_pid_reuse() {
-        let record = |pid, started, cpu_ns| Reading {
+    fn record(pid: u32, started: u64, cpu_ns: u64) -> Reading {
+        Reading {
             threads: None,
             id: ProcessId { pid, started },
             uid: Some(1000),
@@ -91,7 +91,23 @@ mod tests {
             cpu_ns: Some(cpu_ns),
             memory_bytes: None,
             disk_bytes: None,
-        };
+        }
+    }
+
+    #[test]
+    fn task_counts_mark_missing_thread_data_as_partial() {
+        let mut initial = vec![record(1, 1, 10), record(2, 1, 20)];
+        assert!(task_counts(&initial).is_none());
+        initial[0].threads = Some((4, true));
+        let counts = task_counts(&initial).unwrap();
+        assert_eq!(
+            (counts.threads, counts.running, counts.partial),
+            (4, 1, true)
+        );
+    }
+
+    #[test]
+    fn rates_sort_measured_processes_and_reset_on_pid_reuse() {
         let mut sampler = Sampler::default();
         let now = Instant::now();
         sampler.update(vec![record(1, 1, 10), record(2, 1, 20)], now);

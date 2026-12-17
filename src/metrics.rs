@@ -1,33 +1,61 @@
 use std::{
-    collections::{BTreeMap, VecDeque},
-    sync::{
-        Arc, Condvar, Mutex,
-        mpsc::{self, Receiver, SyncSender, TrySendError},
-    },
-    thread,
+    collections::BTreeMap,
+    sync::{Arc, Condvar, Mutex, mpsc::Receiver},
     time::{Duration, Instant},
 };
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod apple;
-#[cfg(target_os = "linux")]
-mod linux;
 #[cfg(any(target_os = "macos", test))]
 mod macos;
 mod process_actions;
+#[cfg(any(target_os = "macos", test))]
 mod processes;
+#[cfg(any(target_os = "macos", test))]
 mod throughput;
-#[cfg(target_os = "linux")]
-use linux as platform;
-#[cfg(target_os = "macos")]
-use macos::native as platform;
 pub use process_actions::{
     ProcessDetails, ProcessSignal, account_name, details as process_details, send_signal,
 };
-pub use processes::{Process, ProcessId};
-pub use throughput::{Throughput, Throughputs};
 
 pub(crate) const HISTORY_LENGTH: usize = 120;
+
+#[derive(Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ProcessId {
+    pub pid: u32,
+    pub started: u64,
+}
+
+pub struct Process {
+    pub user: Option<String>,
+    pub id: ProcessId,
+    pub uid: Option<u32>,
+    pub command: String,
+    pub cpu_ns: Option<u64>,
+    pub cpu_percent: Option<f64>,
+    pub memory_bytes: Option<u64>,
+    pub disk_bytes: Option<[u64; 2]>,
+}
+
+pub struct Throughput {
+    pub device: String,
+    pub total_bytes: [u64; 2],
+    pub bytes_per_second: Option<[u64; 2]>,
+    pub iops: Option<[f64; 2]>,
+    pub history: [Vec<u8>; 2],
+}
+
+#[derive(Default)]
+pub struct Throughputs {
+    pub devices: Vec<Throughput>,
+    pub all: Option<Throughput>,
+    pub active: Option<usize>,
+}
+
+impl Throughputs {
+    pub fn active(&self) -> Option<&Throughput> {
+        self.active.and_then(|index| self.devices.get(index))
+    }
+}
 
 pub struct TaskCounts {
     pub threads: u64,
@@ -53,6 +81,7 @@ impl Refresh {
         self.changed.notify_all();
     }
 
+    #[cfg(target_os = "macos")]
     fn wait(&self, since: Instant) {
         let mut interval = self.interval.lock().unwrap();
         while let Some(remaining) = interval.checked_sub(since.elapsed()) {
@@ -178,22 +207,25 @@ impl Memory {
     }
 }
 
-pub fn start(refresh: Arc<Refresh>) -> Option<Receiver<Snapshot>> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-        let (sender, receiver) = mpsc::sync_channel(1);
-        thread::spawn(move || collect(sender, &refresh));
-        Some(receiver)
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(target_os = "macos"))]
+pub fn start(_: Arc<Refresh>) -> Option<Receiver<Snapshot>> {
     None
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn collect(sender: SyncSender<Snapshot>, refresh: &Arc<Refresh>) {
-    let host = platform::Host::new();
-    #[cfg(target_os = "macos")]
-    let chip = platform::chip_name();
+#[cfg(target_os = "macos")]
+pub fn start(refresh: Arc<Refresh>) -> Option<Receiver<Snapshot>> {
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || collect(sender, &refresh));
+    Some(receiver)
+}
+
+#[cfg(target_os = "macos")]
+fn collect(sender: std::sync::mpsc::SyncSender<Snapshot>, refresh: &Arc<Refresh>) {
+    use macos::{CpuTimes, native};
+    use std::{collections::VecDeque, sync::mpsc::TrySendError};
+
+    let host = native::Host::new();
+    let chip = native::chip_name();
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     let mut apple = apple::Collector::new(refresh);
     let mut sample_times = VecDeque::with_capacity(HISTORY_LENGTH);
@@ -247,34 +279,13 @@ fn collect(sender: SyncSender<Snapshot>, refresh: &Arc<Refresh>) {
         let (network, interface_info) = host.network(&mut network);
         let (disk, disk_volumes) = host.disk(&mut disk);
         let readings = host.processes();
-        let mut measured = 0;
-        let mut threads = 0;
-        let mut running = 0;
-        for (count, active) in readings.iter().filter_map(|r| r.threads) {
-            threads += u64::from(count);
-            running += usize::from(active);
-            measured += 1;
-        }
         let snapshot = Snapshot {
-            #[cfg(target_os = "macos")]
             host_chip: chip.clone(),
-            #[cfg(target_os = "macos")]
-            uptime: platform::uptime(),
-            #[cfg(target_os = "macos")]
-            pressure: platform::pressure(),
-            #[cfg(not(target_os = "macos"))]
-            pressure: None,
-            #[cfg(not(target_os = "macos"))]
-            host_chip: None,
-            #[cfg(not(target_os = "macos"))]
-            uptime: None,
+            uptime: native::uptime(),
+            pressure: native::pressure(),
             sampled_at: Some(start),
             sample_times: sample_times.iter().copied().collect(),
-            task_counts: (measured > 0).then_some(TaskCounts {
-                threads,
-                running,
-                partial: measured < readings.len(),
-            }),
+            task_counts: processes::task_counts(&readings),
             cpu_percent,
             cores,
             cpu_history: history.iter().copied().collect(),
@@ -297,33 +308,5 @@ fn collect(sender: SyncSender<Snapshot>, refresh: &Arc<Refresh>) {
             break;
         }
         refresh.wait(start);
-    }
-}
-
-struct CpuTimes {
-    total: Counters,
-    cores: BTreeMap<usize, Counters>,
-}
-
-#[derive(Clone, Copy)]
-struct Counters([u64; 8]);
-
-impl Counters {
-    fn busy_since(self, previous: Self) -> Option<u8> {
-        let mut total = 0;
-        let mut idle = 0;
-        for (index, (now, before)) in self.0.into_iter().zip(previous.0).enumerate() {
-            // Linux iowait can decrease without a reset.
-            let delta = if index == 4 {
-                now.saturating_sub(before)
-            } else {
-                now.checked_sub(before)?
-            };
-            total += delta;
-            if matches!(index, 3 | 4) {
-                idle += delta;
-            }
-        }
-        (total > 0).then(|| (((total - idle) * 100 + total / 2) / total) as u8)
     }
 }
