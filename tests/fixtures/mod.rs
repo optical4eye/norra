@@ -165,7 +165,6 @@ pub fn snapshot() -> Snapshot {
                     pid: p.pid,
                     started: 1,
                 },
-                uid: None,
                 user: Some(p.user.to_owned()),
                 command: p.command.to_owned(),
                 cpu_percent: Some(f64::from(p.cpu)),

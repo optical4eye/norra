@@ -303,12 +303,6 @@ pub(super) mod native {
             (ram, swap, details)
         }
 
-        pub(in crate::metrics) fn load_average(&self) -> Option<[f64; 3]> {
-            let mut values = [0.0; 3];
-            // getloadavg writes at most the requested three values.
-            (unsafe { getloadavg(values.as_mut_ptr(), 3) } == 3).then_some(values)
-        }
-
         pub(in crate::metrics) fn network(
             &self,
             collector: &mut Collector,
@@ -357,24 +351,27 @@ pub(super) mod native {
             (throughput, info)
         }
 
-        pub(in crate::metrics) fn disk(
-            &self,
-            collector: &mut Collector,
-        ) -> (Throughputs, Vec<DiskVolume>) {
-            (
-                collector.update(
-                    super::disk::counters(),
-                    Instant::now(),
-                    |_| true,
-                    Some("disk0"),
-                ),
-                super::details::volumes(),
-            )
-        }
-
         pub(in crate::metrics) fn processes(&self) -> Vec<Reading> {
             self.process_collector.borrow_mut().sample()
         }
+    }
+
+    pub(in crate::metrics) fn load_average() -> Option<[f64; 3]> {
+        let mut values = [0.0; 3];
+        // getloadavg writes at most the requested three values.
+        (unsafe { getloadavg(values.as_mut_ptr(), 3) } == 3).then_some(values)
+    }
+
+    pub(in crate::metrics) fn disk(collector: &mut Collector) -> (Throughputs, Vec<DiskVolume>) {
+        (
+            collector.update(
+                super::disk::counters(),
+                Instant::now(),
+                |_| true,
+                Some("disk0"),
+            ),
+            super::details::volumes(),
+        )
     }
 
     pub(in crate::metrics) fn pressure() -> Option<super::super::MemoryPressure> {

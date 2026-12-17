@@ -28,7 +28,6 @@ pub struct ProcessId {
 pub struct Process {
     pub user: Option<String>,
     pub id: ProcessId,
-    pub uid: Option<u32>,
     pub command: String,
     pub cpu_ns: Option<u64>,
     pub cpu_percent: Option<f64>,
@@ -215,12 +214,12 @@ pub fn start(_: Arc<Refresh>) -> Option<Receiver<Snapshot>> {
 #[cfg(target_os = "macos")]
 pub fn start(refresh: Arc<Refresh>) -> Option<Receiver<Snapshot>> {
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-    std::thread::spawn(move || collect(sender, &refresh));
+    std::thread::spawn(move || collect(&sender, &refresh));
     Some(receiver)
 }
 
 #[cfg(target_os = "macos")]
-fn collect(sender: std::sync::mpsc::SyncSender<Snapshot>, refresh: &Arc<Refresh>) {
+fn collect(sender: &std::sync::mpsc::SyncSender<Snapshot>, refresh: &Arc<Refresh>) {
     use macos::{CpuTimes, native};
     use std::{collections::VecDeque, sync::mpsc::TrySendError};
 
@@ -277,7 +276,7 @@ fn collect(sender: std::sync::mpsc::SyncSender<Snapshot>, refresh: &Arc<Refresh>
             memory_history.clear();
         }
         let (network, interface_info) = host.network(&mut network);
-        let (disk, disk_volumes) = host.disk(&mut disk);
+        let (disk, disk_volumes) = native::disk(&mut disk);
         let readings = host.processes();
         let snapshot = Snapshot {
             host_chip: chip.clone(),
@@ -289,7 +288,7 @@ fn collect(sender: std::sync::mpsc::SyncSender<Snapshot>, refresh: &Arc<Refresh>
             cpu_percent,
             cores,
             cpu_history: history.iter().copied().collect(),
-            load_average: host.load_average(),
+            load_average: native::load_average(),
             ram,
             memory_details,
             memory_history: memory_history.iter().copied().collect(),

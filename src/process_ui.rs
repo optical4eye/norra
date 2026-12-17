@@ -316,7 +316,6 @@ mod tests {
                 id: ProcessId { pid, started: 1 },
                 command: name.to_owned(),
                 user: (pid == 31).then(|| "Admin".to_owned()),
-                uid: None,
                 cpu_ns: None,
                 cpu_percent: None,
                 memory_bytes: None,

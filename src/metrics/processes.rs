@@ -3,9 +3,9 @@ use std::{collections::HashMap, time::Instant};
 use super::{Process, ProcessId, TaskCounts};
 
 pub(super) struct Reading {
+    pub uid: u32,
     pub threads: Option<(u32, bool)>,
     pub id: ProcessId,
-    pub uid: Option<u32>,
     pub command: String,
     pub cpu_ns: Option<u64>,
     pub memory_bytes: Option<u64>,
@@ -53,11 +53,10 @@ impl Sampler {
                         .then_some(total.checked_sub(before)? as f64 / (elapsed * 10_000_000.0))
                 });
                 Process {
-                    user: reading
-                        .uid
-                        .map(|uid| super::account_name(uid).unwrap_or_else(|| uid.to_string())),
+                    user: Some(
+                        super::account_name(reading.uid).unwrap_or_else(|| reading.uid.to_string()),
+                    ),
                     id: reading.id,
-                    uid: reading.uid,
                     command: reading.command.replace(char::is_control, "�"),
                     cpu_ns: reading.cpu_ns,
                     cpu_percent,
@@ -86,7 +85,7 @@ mod tests {
         Reading {
             threads: None,
             id: ProcessId { pid, started },
-            uid: Some(1000),
+            uid: 1000,
             command: "worker\nname".into(),
             cpu_ns: Some(cpu_ns),
             memory_bytes: None,

@@ -348,8 +348,8 @@ fn cpu_tier_rows(
 }
 
 fn memory(colors: &Palette, frame: &mut Frame, area: Rect, metrics: Option<&Snapshot>) {
-    let content = card(colors, frame, area, colors.panel);
-    let ram = metrics.and_then(|m| m.ram);
+    let area = card(colors, frame, area, colors.panel);
+    let values = metrics.and_then(|m| m.ram).map(memory_values);
     let swap = metrics.and_then(|m| m.swap).map(memory_values);
     let pressure = metrics.and_then(Snapshot::memory_pressure);
     let title = if metrics.is_some_and(|m| m.apple.is_some() || m.host_chip.is_some()) {
@@ -358,33 +358,8 @@ fn memory(colors: &Palette, frame: &mut Frame, area: Rect, metrics: Option<&Snap
         "Memory"
     };
     let history = metrics.map_or(&[] as &[u8], |m| &m.memory_history);
-    let summary = MemoryLayout {
-        title,
-        values: ram.map(memory_values),
-        swap,
-        pressure,
-        history,
-    };
-    render_memory(colors, frame, content, metrics, summary);
-}
-
-struct MemoryLayout<'a> {
-    title: &'static str,
-    values: Option<(u8, f64, f64)>,
-    swap: Option<(u8, f64, f64)>,
-    pressure: Option<MemoryPressure>,
-    history: &'a [u8],
-}
-
-fn render_memory(
-    colors: &Palette,
-    frame: &mut Frame,
-    area: Rect,
-    metrics: Option<&Snapshot>,
-    summary: MemoryLayout<'_>,
-) {
-    let usage = summary.values.map(|(used, _, _)| f64::from(used));
-    let mut title = heading(colors, summary.title);
+    let usage = values.map(|(used, _, _)| f64::from(used));
+    let mut title = heading(colors, title);
     title.extend([
         detail(colors, "  "),
         percent(colors, usage, MEMORY_LOAD, false),
@@ -393,25 +368,21 @@ fn render_memory(
     let size = |value: f64| format!("{value:.1} GiB");
     let kib = |value: Option<u64>| value.map(|value| size(value as f64 / 1_048_576.0));
     let details = metrics.map(|m| &m.memory_details);
-    let available = summary
-        .values
-        .map(|(_, used, total)| (total - used).max(0.0));
+    let available = values.map(|(_, used, total)| (total - used).max(0.0));
     let rows = [
-        ("Used", summary.values.map(|(_, used, _)| size(used))),
+        ("Used", values.map(|(_, used, _)| size(used))),
         ("Available", available.map(size)),
-        ("Total", summary.values.map(|(_, _, total)| size(total))),
+        ("Total", values.map(|(_, _, total)| size(total))),
         ("Wired", kib(details.and_then(|m| m.wired_kib))),
         ("Compressed", kib(details.and_then(|m| m.compressed_kib))),
         ("Cached files", kib(details.and_then(|m| m.cached_kib))),
         (
             "Swap",
-            summary
-                .swap
-                .map(|(_, used, total)| format!("{used:.1} / {total:.1} GiB")),
+            swap.map(|(_, used, total)| format!("{used:.1} / {total:.1} GiB")),
         ),
         (
             "Pressure",
-            summary.pressure.map(|pressure| {
+            pressure.map(|pressure| {
                 match pressure {
                     MemoryPressure::Normal => "Normal",
                     MemoryPressure::Warning => "Warning",
@@ -423,7 +394,7 @@ fn render_memory(
     ];
     let count = rows.len().min(usize::from(area.height.saturating_sub(3)));
     for (y, (label, value)) in rows.into_iter().take(count).enumerate() {
-        let style = match (label, summary.pressure) {
+        let style = match (label, pressure) {
             ("Pressure", Some(MemoryPressure::Warning)) => colors.warning,
             ("Pressure", Some(MemoryPressure::Critical)) => MEMORY_LOAD.color(colors, 100.0),
             ("Pressure", Some(MemoryPressure::Normal)) => colors.primary,
@@ -444,7 +415,7 @@ fn render_memory(
         colors,
         frame,
         Rect::new(area.x, y, area.width, area.bottom() - y),
-        summary.history,
+        history,
         MEMORY_LOAD,
     );
 }

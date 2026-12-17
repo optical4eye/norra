@@ -171,18 +171,7 @@ fn details(target: &Target, native: &ProcessDetails, metrics: Option<&Snapshot>)
         "Memory",
         item.memory_bytes.map(|value| format_size(value / 1024)),
     );
-    add(
-        "CPU time",
-        item.cpu_ns.map(|ns| {
-            let seconds = ns / 1_000_000_000;
-            format!(
-                "{}:{:02}:{:02}",
-                seconds / 3600,
-                seconds / 60 % 60,
-                seconds % 60
-            )
-        }),
-    );
+    add("CPU time", item.cpu_ns.map(format_cpu_time));
     add("Threads", native.threads.map(|value| value.to_string()));
     add("State", native.state.map(str::to_owned));
     add(

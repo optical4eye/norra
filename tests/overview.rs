@@ -22,6 +22,10 @@ const PEAK: Color = Color::Rgb(233, 89, 73);
 const LOAD_GRAPH: Color = Color::Rgb(114, 236, 149);
 const TRAFFIC_OUT_GRAPH: Color = Color::Rgb(247, 242, 78);
 
+fn render_live(frame: &mut ratatui::Frame, state: &Overview, metrics: &Snapshot) {
+    overview::render_screen(frame, state, &Navigation::default(), Some(metrics));
+}
+
 fn render(width: u16, height: u16, state: Overview) -> String {
     render_navigation(width, height, &state, &Navigation::default())
 }
@@ -363,7 +367,7 @@ fn live_apple_hardware_populates_overview_cards() {
     let state = overview_state();
     let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
     terminal
-        .draw(|frame| overview::render_live(frame, &state, &snapshot))
+        .draw(|frame| render_live(frame, &state, &snapshot))
         .unwrap();
     let screen = terminal
         .backend()
@@ -399,7 +403,7 @@ fn selected_process_is_visible_after_scrolling() {
         ..overview_state()
     };
     terminal
-        .draw(|frame| overview::render_live(frame, &state, &fixtures::snapshot()))
+        .draw(|frame| render_live(frame, &state, &fixtures::snapshot()))
         .unwrap();
     let buffer = terminal.backend().buffer();
     let row = buffer
@@ -422,7 +426,7 @@ fn throughput_charts_stack_both_colors_without_gaps() {
     let width = 160;
     let mut terminal = Terminal::new(TestBackend::new(width, 50)).unwrap();
     terminal
-        .draw(|frame| overview::render_live(frame, &overview_state(), &fixtures::snapshot()))
+        .draw(|frame| render_live(frame, &overview_state(), &fixtures::snapshot()))
         .unwrap();
     let buffer = terminal.backend().buffer();
     let rows: Vec<_> = buffer.content().chunks(usize::from(width)).collect();
@@ -486,7 +490,7 @@ fn displayed_load_percentages_use_the_metric_thresholds() {
             })
     };
     terminal
-        .draw(|frame| overview::render_live(frame, &overview_state(), &fixtures::snapshot()))
+        .draw(|frame| render_live(frame, &overview_state(), &fixtures::snapshot()))
         .unwrap();
     assert!(matches_color(&terminal, "28%", PRIMARY));
     assert!(matches_color(&terminal, "54%", PRIMARY));
@@ -518,7 +522,7 @@ fn displayed_load_percentages_use_the_metric_thresholds() {
         ..Snapshot::default()
     };
     terminal
-        .draw(|frame| overview::render_live(frame, &state, &snapshot))
+        .draw(|frame| render_live(frame, &state, &snapshot))
         .unwrap();
     assert!(matches_color(&terminal, "76%", WARNING));
     assert!(matches_color(&terminal, "94%", PEAK));
@@ -586,7 +590,7 @@ fn overview_uses_two_rows_of_filled_cards_and_process_counts() {
         let table = rows.iter().position(|row| row.contains("COMMAND")).unwrap();
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
-            .draw(|frame| overview::render_live(frame, &overview_state(), &fixtures::snapshot()))
+            .draw(|frame| render_live(frame, &overview_state(), &fixtures::snapshot()))
             .unwrap();
         let buffer = terminal.backend().buffer();
         let filled: Vec<Vec<bool>> = buffer

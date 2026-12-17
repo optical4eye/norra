@@ -116,7 +116,7 @@ fn read_process(pid: i32, timebase: &Timebase) -> Option<Reading> {
             pid: pid as u32,
             started: version,
         },
-        uid: Some(bsd.pbi_uid),
+        uid: bsd.pbi_uid,
         threads,
         command: String::from_utf8_lossy(&command[..end]).into_owned(),
         cpu_ns,

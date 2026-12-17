@@ -456,7 +456,6 @@ mod tests {
         Process {
             id: ProcessId { pid, started },
             user: None,
-            uid: None,
             command: String::new(),
             cpu_ns: None,
             cpu_percent: None,

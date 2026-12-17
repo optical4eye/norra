@@ -1,4 +1,5 @@
 use super::*;
+use crate::metrics::Process;
 
 pub(super) fn render_rows(
     colors: &Palette,
@@ -69,53 +70,55 @@ pub(super) fn render_rows(
     }
 }
 
-struct ProcessRow<'a> {
-    values: [String; 7],
-    cpu: Option<f64>,
-    memory_percent: Option<f64>,
-    command: &'a str,
-}
-
-fn live_process_row(process: &crate::metrics::Process, total_bytes: Option<u64>) -> ProcessRow<'_> {
-    let memory_percent = process
-        .memory_bytes
-        .zip(total_bytes)
-        .and_then(|(used, total)| (total > 0).then(|| used as f64 * 100.0 / total as f64));
-    let percentage =
-        |value: Option<f64>| value.map_or_else(|| "—".into(), |value| format!("{value:.1}"));
+fn process_cell<'a>(
+    colors: &Palette,
+    process: &'a Process,
+    column: usize,
+    width: usize,
+    total_bytes: Option<u64>,
+) -> Cell<'a> {
     let bytes = |value: u64| match value {
         1..1024 => format!("{value}B"),
         _ => format_size(value / 1024),
     };
-    let time = process.cpu_ns.map_or_else(
-        || "—".into(),
-        |value| {
-            let seconds = value / 1_000_000_000;
-            format!(
-                "{}:{:02}:{:02}",
-                seconds / 3600,
-                seconds / 60 % 60,
-                seconds % 60
-            )
-        },
-    );
-    ProcessRow {
-        values: [
-            process.id.pid.to_string(),
-            process.user.clone().unwrap_or_else(|| "—".into()),
-            percentage(process.cpu_percent),
-            percentage(memory_percent),
-            process.memory_bytes.map_or_else(|| "—".into(), bytes),
-            process.disk_bytes.map_or_else(
-                || "—".into(),
-                |[read, write]| format!("{}/{}", bytes(read), bytes(write)),
-            ),
-            time,
-        ],
-        cpu: process.cpu_percent,
-        memory_percent,
-        command: &process.command,
-    }
+    let mut style = Style::default();
+    let text = match column {
+        0 => Some(format!("{:>width$}", process.id.pid)),
+        1 => return Cell::from(process.user.as_deref().unwrap_or("—")),
+        2 => {
+            style = process
+                .cpu_percent
+                .map_or(colors.label().fg(colors.secondary), |value| {
+                    Style::new().fg(COMPUTE_LOAD.color(colors, value))
+                });
+            process
+                .cpu_percent
+                .map(|value| format!("{value:>width$.1}"))
+        }
+        3 => {
+            let percent = process
+                .memory_bytes
+                .zip(total_bytes)
+                .filter(|&(_, total)| total > 0)
+                .map(|(used, total)| used as f64 * 100.0 / total as f64);
+            style = style.fg(percent.map_or(colors.secondary, |value| {
+                MEMORY_LOAD.color_with_normal(colors, value, colors.foreground)
+            }));
+            percent.map(|value| format!("{value:>width$.1}"))
+        }
+        4 => process.memory_bytes.map(bytes),
+        5 => process
+            .disk_bytes
+            .map(|[read, write]| format!("{}/{}", bytes(read), bytes(write))),
+        6 => process.cpu_ns.map(format_cpu_time),
+        _ => unreachable!("invalid process column"),
+    };
+    let text = match text {
+        Some(text) if text.len() >= width => text,
+        Some(text) => format!("{text:>width$}"),
+        None => format!("{:>width$}", "—"),
+    };
+    Cell::from(text).style(style)
 }
 
 fn process_table<'a>(
@@ -124,7 +127,7 @@ fn process_table<'a>(
     area: Rect,
     selected: usize,
     preferences: Preferences,
-    rows: impl Iterator<Item = &'a crate::metrics::Process>,
+    rows: impl Iterator<Item = &'a Process>,
     total_bytes: Option<u64>,
 ) {
     let marker = area.width >= 18;
@@ -195,40 +198,10 @@ fn process_table<'a>(
 
     let rows = rows.skip(offset).take(count).enumerate().map(|(i, p)| {
         let index = offset + i;
-        let process = live_process_row(p, total_bytes);
         let cells = columns
             .iter()
-            .map(|(column, _)| {
-                let text = if *column == 1 {
-                    process.values[*column].clone()
-                } else {
-                    format!(
-                        "{:>width$}",
-                        process.values[*column],
-                        width = widths[*column]
-                    )
-                };
-                let style = match column {
-                    2 => process
-                        .cpu
-                        .map_or(colors.label().fg(colors.secondary), |value| {
-                            Style::new().fg(COMPUTE_LOAD.color(colors, value))
-                        }),
-                    3 => process.memory_percent.map_or_else(
-                        || Style::new().fg(colors.secondary),
-                        |value| {
-                            Style::new().fg(MEMORY_LOAD.color_with_normal(
-                                colors,
-                                value,
-                                colors.foreground,
-                            ))
-                        },
-                    ),
-                    _ => Style::default(),
-                };
-                Cell::from(text).style(style)
-            })
-            .chain([Cell::from(process.command)]);
+            .map(|&(column, _)| process_cell(colors, p, column, widths[column], total_bytes))
+            .chain([Cell::from(p.command.as_str())]);
         let style = if index == selected {
             Style::new().bg(colors.selection)
         } else if index % 2 == 1 {

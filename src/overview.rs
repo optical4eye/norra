@@ -34,14 +34,6 @@ pub struct Overview {
     pub help: Option<usize>,
 }
 
-pub fn render(frame: &mut Frame, state: &Overview) {
-    render_screen(frame, state, &Navigation::default(), None);
-}
-
-pub fn render_live(frame: &mut Frame, state: &Overview, metrics: &Snapshot) {
-    render_screen(frame, state, &Navigation::default(), Some(metrics));
-}
-
 pub fn render_screen(
     frame: &mut Frame,
     state: &Overview,
@@ -395,6 +387,16 @@ fn format_rate(bytes: u64, wide: bool) -> String {
     } else {
         format!("{}{unit}", bytes / divisor)
     }
+}
+
+fn format_cpu_time(ns: u64) -> String {
+    let seconds = ns / 1_000_000_000;
+    format!(
+        "{}:{:02}:{:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
 }
 
 fn format_size(kib: u64) -> String {
