@@ -1,0 +1,98 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  MACOSX_DEPLOYMENT_TARGET: "27.0"
+
+jobs:
+  build:
+    name: Build macOS 27 ARM64 archive
+    runs-on: xcode-27
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify the runner and release tag
+        run: |
+          test "$(uname -m)" = arm64
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 27
+          version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml)
+          if [[ "$GITHUB_REF_TYPE" != tag || ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "$GITHUB_REF_NAME" != "v$version" ]]; then
+            printf 'Expected a stable tag matching Cargo.toml, got %s (version %s)\n' "$GITHUB_REF_NAME" "$version" >&2
+            exit 1
+          fi
+
+      - name: Build the release binary
+        run: |
+          cargo fetch --locked --target aarch64-apple-darwin
+          cargo build --release --locked --offline
+
+      - name: Verify and package the binary
+        run: |
+          binary=target/release/norra
+          test "$("$binary" --version)" = "norra ${GITHUB_REF_NAME#v}"
+          test "$(xcrun vtool -show-build "$binary" | awk '$1 == "minos" {print $2}')" = "$MACOSX_DEPLOYMENT_TARGET"
+          mkdir -p dist
+          archive="norra-$GITHUB_REF_NAME-macos-arm64.tar.gz"
+          COPYFILE_DISABLE=1 tar -czf "dist/$archive" -C target/release norra -C "$GITHUB_WORKSPACE" LICENSE macmon-LICENSE
+          cd dist
+          shasum -a 256 "$archive" > SHA256SUMS
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: norra-${{ github.ref_name }}-macos-arm64
+          path: |
+            dist/norra-${{ github.ref_name }}-macos-arm64.tar.gz
+            dist/SHA256SUMS
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    name: Publish GitHub release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: norra-${{ github.ref_name }}-macos-arm64
+          path: dist
+
+      - name: Publish verified archive and checksum
+        working-directory: dist
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          archive="norra-$GITHUB_REF_NAME-macos-arm64.tar.gz"
+          sha256sum -- "$archive" | cmp - SHA256SUMS
+          if count=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --json assets --jq '.assets | length'); then
+            if [[ "$count" != 0 ]]; then
+              printf 'Release %s already has assets. Refusing to replace them.\n' "$GITHUB_REF_NAME" >&2
+              exit 1
+            fi
+            gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              -- "$archive" SHA256SUMS
+          else
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --verify-tag --generate-notes -- "$archive" SHA256SUMS
+          fi

@@ -1,0 +1,16 @@
+[package]
+name = "norra"
+version = "0.3.0"
+edition = "2024"
+license = "MIT"
+description = "A terminal system monitor"
+
+[dependencies]
+libc = "=0.2.191"
+clap = { version = "=4.6.10", features = ["derive"] }
+crossterm = "=0.29.0"
+ratatui = { version = "=0.30.2", default-features = false, features = ["crossterm"] }
+toml_edit = { version = "=0.25.22", default-features = false, features = ["parse", "display"] }
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+macmon = { version = "=0.12.3", default-features = false }

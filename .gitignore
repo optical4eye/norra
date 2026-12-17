@@ -1,0 +1,9 @@
+/target/
+/dist/
+.DS_Store
+
+# Local Docker build setup
+/.dockerignore
+/Dockerfile
+/compose.yaml
+/Makefile
