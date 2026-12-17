@@ -13,29 +13,27 @@ pub fn account_name(uid: u32) -> Option<String> {
     names
         .entry(uid)
         .or_insert_with(|| {
-            let mut account = std::mem::MaybeUninit::<libc::passwd>::uninit();
+            // passwd contains only integer fields and nullable C pointers.
+            let mut account: libc::passwd = unsafe { std::mem::zeroed() };
             let mut result = ptr::null_mut();
-            let mut buffer = [0; 4096];
+            let mut buffer = [0_u8; 4096];
             // The returned name points into the supplied buffer until it is copied.
             if unsafe {
                 libc::getpwuid_r(
                     uid,
-                    account.as_mut_ptr(),
-                    buffer.as_mut_ptr(),
+                    &mut account,
+                    buffer.as_mut_ptr().cast(),
                     buffer.len(),
                     &mut result,
                 )
             } != 0
-                || result.is_null()
+                || !ptr::eq(result, &account)
             {
                 return None;
             }
-            let name = unsafe { (*result).pw_name };
-            (!name.is_null()).then(|| {
-                unsafe { CStr::from_ptr(name) }
-                    .to_string_lossy()
-                    .into_owned()
-            })
+            let offset = account.pw_name.addr().checked_sub(buffer.as_ptr().addr())?;
+            let name = CStr::from_bytes_until_nul(buffer.get(offset..)?).ok()?;
+            Some(name.to_string_lossy().into_owned())
         })
         .clone()
 }
@@ -223,4 +221,10 @@ mod tests {
         verify.unwrap();
         assert_eq!(status.signal(), Some(15));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn root_account_name_is_read_from_the_supplied_buffer() {
+    assert_eq!(account_name(0).as_deref(), Some("root"));
 }

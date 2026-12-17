@@ -1,22 +1,11 @@
 use std::{
     collections::BTreeMap,
-    ffi::{CStr, c_char, c_void},
+    ffi::{CStr, c_void},
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     ptr, slice,
 };
 
 use crate::metrics::{DiskVolume, InterfaceInfo};
-
-#[repr(C)]
-struct IfAddrs {
-    next: *const Self,
-    name: *const c_char,
-    flags: u32,
-    address: *const u8,
-    netmask: *const u8,
-    destination: *const u8,
-    data: *const c_void,
-}
 
 #[repr(C)]
 struct StatFs {
@@ -42,63 +31,65 @@ struct StatFs {
 const _: () = {
     assert!(size_of::<StatFs>() == size_of::<libc::statfs>());
     assert!(std::mem::offset_of!(StatFs, mount) == std::mem::offset_of!(libc::statfs, f_mntonname));
-    assert!(size_of::<IfAddrs>() == size_of::<libc::ifaddrs>());
-    assert!(
-        std::mem::offset_of!(IfAddrs, address) == std::mem::offset_of!(libc::ifaddrs, ifa_addr)
-    );
 };
 
 unsafe extern "C" {
-    fn getifaddrs(addresses: *mut *const IfAddrs) -> i32;
-    fn freeifaddrs(addresses: *const IfAddrs);
     fn getmntinfo_r_np(mounts: *mut *mut StatFs, flags: i32) -> i32;
     fn free(pointer: *mut c_void);
 }
 
+/// # Safety
+/// A non-null address must have a readable length byte and at least that
+/// many initialized bytes in Darwin sockaddr layout.
+unsafe fn interface_ip(address: *const libc::sockaddr) -> Option<IpAddr> {
+    // Read only sa_len until we know the family byte is present.
+    let bytes = address.cast::<u8>();
+    let len = usize::from(unsafe { bytes.as_ref() }.copied()?);
+    if len < 2 {
+        return None;
+    }
+    // Darwin stores sa_family immediately after sa_len. The concrete
+    // address may be unaligned in the variable-length interface list.
+    match i32::from(unsafe { bytes.add(1).read() }) {
+        libc::AF_INET if len >= size_of::<libc::sockaddr_in>() => {
+            let addr = unsafe { address.cast::<libc::sockaddr_in>().read_unaligned() };
+            Some(Ipv4Addr::from(addr.sin_addr.s_addr.to_ne_bytes()).into())
+        }
+        libc::AF_INET6 if len >= size_of::<libc::sockaddr_in6>() => {
+            let addr = unsafe { address.cast::<libc::sockaddr_in6>().read_unaligned() };
+            Some(Ipv6Addr::from(addr.sin6_addr.s6_addr).into())
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn interfaces() -> BTreeMap<String, InterfaceInfo> {
-    const UP: u32 = 1;
-    const RUNNING: u32 = 1 << 6;
-    let mut head = ptr::null();
+    const ACTIVE: u32 = (libc::IFF_UP | libc::IFF_RUNNING) as u32;
+    let mut head = ptr::null_mut();
     // Darwin allocates the list and owns each sockaddr until freeifaddrs.
-    if unsafe { getifaddrs(&mut head) } != 0 {
+    if unsafe { libc::getifaddrs(&mut head) } != 0 {
         return BTreeMap::new();
     }
     let mut result = BTreeMap::<String, InterfaceInfo>::new();
     let mut current = head;
     // Read only from this list, which stays allocated through the loop.
     while let Some(record) = unsafe { current.as_ref() } {
-        current = record.next;
-        if record.name.is_null() || record.address.is_null() {
+        current = record.ifa_next;
+        if record.ifa_name.is_null() || record.ifa_addr.is_null() {
             continue;
         }
-        let name = unsafe { CStr::from_ptr(record.name) }.to_string_lossy();
+        let name = unsafe { CStr::from_ptr(record.ifa_name) }.to_string_lossy();
         let info = result.entry(name.into_owned()).or_default();
-        info.up = record.flags & (UP | RUNNING) == (UP | RUNNING);
-        // Darwin stores sockaddr length and family in the first two bytes.
-        let len = unsafe { *record.address } as usize;
-        if len < 2 {
-            continue;
-        }
-        let bytes = unsafe { slice::from_raw_parts(record.address, len) };
-        let ip = match bytes[1] {
-            2 => bytes
-                .get(4..8)
-                .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
-                .map(|bytes| IpAddr::V4(Ipv4Addr::from(bytes))),
-            30 => bytes
-                .get(8..24)
-                .and_then(|bytes| <[u8; 16]>::try_from(bytes).ok())
-                .map(|bytes| IpAddr::V6(Ipv6Addr::from(bytes))),
-            _ => None,
-        };
-        if let Some(ip) = ip
+        info.up = record.ifa_flags & ACTIVE == ACTIVE;
+        // The address is borrowed from the list until freeifaddrs below.
+        if let Some(ip) = unsafe { interface_ip(record.ifa_addr) }
             && !info.addresses.contains(&ip)
         {
             info.addresses.push(ip);
         }
     }
     if !head.is_null() {
-        unsafe { freeifaddrs(head) };
+        unsafe { libc::freeifaddrs(head) };
     }
     result
 }
@@ -133,4 +124,45 @@ pub(super) fn volumes() -> Vec<DiskVolume> {
         .collect();
     unsafe { free(buffer.cast()) };
     volumes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interface_ip_checks_lengths_and_address_families() {
+        assert_eq!(unsafe { interface_ip(ptr::null()) }, None);
+        for bytes in [
+            [0, 0],
+            [1, 0],
+            [2, libc::AF_INET as u8],
+            [2, libc::AF_INET6 as u8],
+            [2, 255],
+        ] {
+            // Every declared length fits the two-byte test buffer.
+            assert_eq!(unsafe { interface_ip(bytes.as_ptr().cast()) }, None);
+        }
+    }
+
+    #[test]
+    fn interface_ip_preserves_network_byte_order() {
+        let mut v4 = [0_u8; size_of::<libc::sockaddr_in>()];
+        v4[0] = v4.len() as u8;
+        v4[1] = libc::AF_INET as u8;
+        v4[4..8].copy_from_slice(&Ipv4Addr::LOCALHOST.octets());
+        let mut v6 = [0_u8; size_of::<libc::sockaddr_in6>()];
+        v6[0] = v6.len() as u8;
+        v6[1] = libc::AF_INET6 as u8;
+        v6[8..24].copy_from_slice(&Ipv6Addr::LOCALHOST.octets());
+        // Both buffers contain complete Darwin addresses.
+        assert_eq!(
+            unsafe { interface_ip(v4.as_ptr().cast()) },
+            Some(Ipv4Addr::LOCALHOST.into())
+        );
+        assert_eq!(
+            unsafe { interface_ip(v6.as_ptr().cast()) },
+            Some(Ipv6Addr::LOCALHOST.into())
+        );
+    }
 }
