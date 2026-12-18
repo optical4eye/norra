@@ -4,7 +4,7 @@ use std::{
     io::{self, Write},
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use clap::ValueEnum;
@@ -123,7 +123,12 @@ fn parse(document: &DocumentMut) -> io::Result<Config> {
 }
 
 pub fn save(path: &Path, previous: Config, current: Config) -> io::Result<()> {
-    if previous == current {
+    save_changes(path, Some(previous), current)
+}
+
+/// With no baseline (explicit reset), compare all known fields against disk.
+pub fn save_changes(path: &Path, previous: Option<Config>, current: Config) -> io::Result<()> {
+    if previous == Some(current) {
         return Ok(());
     }
     // Resolve links before replacing the file. A dangling link is an error.
@@ -142,11 +147,31 @@ pub fn save(path: &Path, previous: Config, current: Config) -> io::Result<()> {
         .create(true)
         .truncate(false)
         .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path.with_added_extension("lock"))?;
-    lock.lock()?;
+    // Bound the wait even when quitting with a save in flight.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(fs::TryLockError::WouldBlock) => {
+                if Instant::now() >= deadline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "config lock is busy",
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(fs::TryLockError::Error(error)) => return Err(error),
+        }
+    }
     let mut document = read(&path)?;
     let latest = parse(&document)?;
+    let previous = previous.unwrap_or(latest);
+    if previous == current {
+        return Ok(());
+    }
     let old = previous.display;
     let new = current.display;
     if old != new {

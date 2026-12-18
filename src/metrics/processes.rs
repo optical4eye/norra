@@ -57,7 +57,11 @@ impl Sampler {
                         super::account_name(reading.uid).unwrap_or_else(|| reading.uid.to_string()),
                     ),
                     id: reading.id,
-                    command: reading.command.replace(char::is_control, "�"),
+                    command: if reading.command.contains(char::is_control) {
+                        reading.command.replace(char::is_control, "�")
+                    } else {
+                        reading.command
+                    },
                     cpu_ns: reading.cpu_ns,
                     cpu_percent,
                     memory_bytes: reading.memory_bytes,
@@ -91,6 +95,15 @@ mod tests {
             memory_bytes: None,
             disk_bytes: None,
         }
+    }
+
+    #[test]
+    fn plain_commands_reuse_the_original_allocation() {
+        let mut reading = record(5, 1, 0);
+        reading.command = "Editor 测试".into();
+        let original = reading.command.as_ptr();
+        let rows = Sampler::default().update(vec![reading], Instant::now());
+        assert_eq!(rows[0].command.as_ptr(), original);
     }
 
     #[test]

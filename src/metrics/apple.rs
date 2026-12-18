@@ -15,7 +15,7 @@ use super::{
 pub(super) struct Collector {
     receiver: Receiver<AppleHardware>,
     last: Instant,
-    current: Option<AppleHardware>,
+    current: Option<Arc<AppleHardware>>,
 }
 
 impl Collector {
@@ -27,10 +27,10 @@ impl Collector {
         }
     }
 
-    pub(super) fn poll(&mut self, refresh: &Arc<Refresh>) -> Option<AppleHardware> {
+    pub(super) fn poll(&mut self, refresh: &Arc<Refresh>) -> Option<Arc<AppleHardware>> {
         match self.receiver.try_recv() {
             Ok(sample) => {
-                self.current = Some(sample);
+                self.current = Some(Arc::new(sample));
                 self.last = Instant::now();
             }
             Err(mpsc::TryRecvError::Disconnected) => {
@@ -160,4 +160,25 @@ fn percent(ratio: f32) -> Option<u8> {
 
 fn positive(value: f32) -> Option<f32> {
     (value.is_finite() && value > 0.0).then_some(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn polls_share_the_same_hardware_until_a_new_sample_arrives() {
+        let refresh = Arc::new(Refresh::new(5000));
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let mut collector = Collector {
+            receiver,
+            last: Instant::now(),
+            current: None,
+        };
+        sender.send(AppleHardware::default()).unwrap();
+        let first = collector.poll(&refresh).unwrap();
+        assert!(Arc::ptr_eq(&first, &collector.poll(&refresh).unwrap()));
+        sender.send(AppleHardware::default()).unwrap();
+        assert!(!Arc::ptr_eq(&first, &collector.poll(&refresh).unwrap()));
+    }
 }

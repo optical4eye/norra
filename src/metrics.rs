@@ -110,10 +110,10 @@ pub struct Snapshot {
     pub interface_info: BTreeMap<String, InterfaceInfo>,
     pub disk_volumes: Vec<DiskVolume>,
     pub processes: Vec<Process>,
-    pub apple: Option<AppleHardware>,
+    pub apple: Option<Arc<AppleHardware>>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct AppleHardware {
     pub chip_name: Option<String>,
     pub uptime: Option<u64>,

@@ -204,7 +204,7 @@ pub(super) fn core_meter(
                 colors,
                 value,
                 thresholds: COMPUTE_LOAD,
-                symbol: "▪",
+                symbol: "◼",
             },
             Rect::new(area.x + 5, area.y, area.width - 11, 1),
         );

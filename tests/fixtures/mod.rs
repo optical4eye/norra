@@ -210,7 +210,7 @@ pub fn snapshot() -> Snapshot {
             total_kib: 4 * 1048576,
             used_kib: 320000,
         }),
-        apple: Some(AppleHardware {
+        apple: Some(std::sync::Arc::new(AppleHardware {
             chip_name: Some("Apple M4".into()),
             uptime: Some(45240),
             cpu: Sensors {
@@ -243,7 +243,7 @@ pub fn snapshot() -> Snapshot {
                 },
             },
             memory_pressure: Some(MemoryPressure::Normal),
-        }),
+        })),
         ..Snapshot::default()
     }
 }

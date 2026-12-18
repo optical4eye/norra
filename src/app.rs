@@ -9,6 +9,15 @@ use norra::{
     settings::Setting,
 };
 use std::{io, path::PathBuf, sync::Arc};
+
+#[derive(Default)]
+enum PendingSave {
+    #[default]
+    Clean,
+    Changes,
+    Reset,
+}
+
 pub(crate) struct App {
     pub(crate) state: Overview,
     pub(crate) navigation: Navigation,
@@ -18,6 +27,8 @@ pub(crate) struct App {
     path: Option<PathBuf>,
     pub(crate) applied: Config,
     persisted: Config,
+    pending: PendingSave,
+    saving: Option<std::thread::JoinHandle<io::Result<Config>>>,
     theme_override: bool,
     pub(crate) refresh: Arc<metrics::Refresh>,
 }
@@ -55,6 +66,8 @@ impl App {
             path,
             persisted,
             applied: persisted,
+            pending: PendingSave::Clean,
+            saving: None,
             theme_override: args.theme.is_some(),
             snapshot: Snapshot::default(),
             follow_process: false,
@@ -64,6 +77,18 @@ impl App {
     }
 
     pub(crate) fn save_preferences(&mut self) {
+        if let Err(error) = self.sync_preferences(false) {
+            self.navigation.settings = None;
+            self.navigation.processes.modal =
+                Some(Modal::Message(format!("Cannot save preferences: {error}")));
+        }
+    }
+
+    pub(crate) fn flush_preferences(&mut self) -> io::Result<()> {
+        self.sync_preferences(true)
+    }
+
+    fn sync_preferences(&mut self, flush: bool) -> io::Result<()> {
         let mut current = Config {
             display: self.navigation.display,
             processes: self.navigation.processes.preferences,
@@ -77,21 +102,46 @@ impl App {
                 self.refresh.set(current.display.refresh_ms);
             }
             self.applied = current;
-            let result = self
-                .path
-                .as_deref()
-                .ok_or_else(|| io::Error::other("No config path available"))
-                .and_then(|path| config::save(path, self.persisted, current));
-            match result {
-                Ok(()) => self.persisted = current,
-                Err(error) => {
-                    self.navigation.settings = None;
-                    self.navigation.processes.modal =
-                        Some(Modal::Message(format!("Cannot save preferences: {error}")));
-                }
+            if matches!(self.pending, PendingSave::Clean) {
+                self.pending = PendingSave::Changes;
             }
         }
+
+        // Only one writer at a time. Coalesce edits while it holds the lock.
+        if self
+            .saving
+            .as_ref()
+            .is_some_and(|job| !flush && !job.is_finished())
+        {
+            return Ok(());
+        }
+        if let Some(job) = self.saving.take() {
+            self.persisted = job
+                .join()
+                .map_err(|_| io::Error::other("Preferences writer failed"))??;
+        }
+        let previous = match std::mem::take(&mut self.pending) {
+            PendingSave::Clean => return Ok(()),
+            PendingSave::Changes if current == self.persisted => return Ok(()),
+            PendingSave::Changes => Some(self.persisted),
+            PendingSave::Reset => None,
+        };
+        let path = self
+            .path
+            .clone()
+            .ok_or_else(|| io::Error::other("No config path available"))?;
+        let save = move || {
+            config::save_changes(&path, previous, current)?;
+            Ok(current)
+        };
+        if flush {
+            self.persisted = save()?;
+        } else {
+            self.saving = Some(std::thread::Builder::new().spawn(save)?);
+        }
+        Ok(())
     }
+
     pub(crate) fn update(&mut self, latest: Snapshot) {
         let ui = &self.navigation.processes;
         if ui.query.is_empty() && ui.preferences.sort == Sort::Cpu && ui.preferences.descending {
@@ -199,6 +249,7 @@ impl App {
                 self.theme_override = false;
             }
             if reset {
+                self.pending = PendingSave::Reset;
                 let id = selected_id(&navigation.processes, state, snapshot);
                 navigation.processes.preferences = Config::default().processes;
                 restore_selection(state, &navigation.processes, snapshot, id, follow_process);
@@ -331,7 +382,7 @@ mod tests {
             App::new(args)
         };
         let mut app = start(&["norra", "--theme", "ember"]);
-        app.save_preferences();
+        app.flush_preferences()?;
         assert!(!path.exists());
         assert_eq!(app.navigation.display.theme, Theme::Ember);
         let mut app = start(&["norra"]);
@@ -340,34 +391,75 @@ mod tests {
         app.action(Action::Down, 24);
         app.input(key(KeyCode::Right), 80, 24);
         assert_eq!(app.navigation.display.theme, Theme::Nord);
-        app.save_preferences();
+        app.flush_preferences()?;
         assert_eq!(start(&["norra"]).navigation.display.theme, Theme::Nord);
         let original = fs::read_to_string(&path)?;
         let mut app = start(&["norra", "--theme", "norra"]);
-        app.save_preferences();
+        app.flush_preferences()?;
         assert_eq!(app.navigation.display.theme, Theme::Norra);
         assert_eq!(fs::read_to_string(&path)?, original);
         app.action(Action::Settings, 24);
         app.input(key(KeyCode::Right), 80, 24);
-        app.save_preferences();
+        app.flush_preferences()?;
         let saved = config::load(&path)?;
         assert!(saved.display.terminal_background);
         assert_eq!(saved.display.theme, Theme::Nord);
         app.action(Action::Down, 24);
         app.input(key(KeyCode::Left), 80, 24);
         assert_eq!(app.navigation.display.theme, Theme::Ember);
-        app.save_preferences();
+        app.flush_preferences()?;
         assert_eq!(start(&["norra"]).navigation.display.theme, Theme::Ember);
         let mut app = start(&["norra", "--theme", "nord"]);
         app.action(Action::Settings, 24);
         app.action(Action::Last, 24);
         app.action(Action::Confirm, 24);
         app.action(Action::Confirm, 24);
-        app.save_preferences();
+        app.flush_preferences()?;
         assert_eq!(app.navigation.display.theme, Theme::Norra);
         assert!(config::load(&path)? == Config::default());
         fs::remove_file(path.with_added_extension("lock"))?;
         fs::remove_file(path)
+    }
+
+    #[test]
+    fn reset_also_clears_another_instances_changes() -> io::Result<()> {
+        let path = std::env::temp_dir().join(format!("norra-reset-{}.toml", std::process::id()));
+        let mut app = test_app();
+        app.path = Some(path.clone());
+        std::fs::write(
+            &path,
+            "custom = 42 # keep\n[display]\ntheme = 'nord'\n[processes]\ndescending = false\n",
+        )?;
+        assert!(config::load(&path)? != Config::default());
+        app.action(Action::Settings, 24);
+        app.action(Action::Last, 24);
+        app.action(Action::Confirm, 24);
+        app.action(Action::Confirm, 24);
+        app.save_preferences();
+        app.flush_preferences()?;
+        assert!(config::load(&path)? == Config::default());
+        assert!(std::fs::read_to_string(&path)?.contains("custom = 42 # keep"));
+        std::fs::remove_file(path.with_added_extension("lock"))?;
+        std::fs::remove_file(path)
+    }
+
+    #[test]
+    fn edits_during_a_locked_save_are_flushed_on_exit() -> io::Result<()> {
+        let path = std::env::temp_dir().join(format!("norra-busy-{}.toml", std::process::id()));
+        let mut app = test_app();
+        app.path = Some(path.clone());
+        let lock = std::fs::File::create(path.with_added_extension("lock"))?;
+        lock.lock()?;
+        app.navigation.display.fahrenheit = true;
+        app.save_preferences();
+        assert!(app.saving.is_some());
+        app.navigation.display.theme = norra::Theme::Ember;
+        app.save_preferences();
+        drop(lock);
+        app.flush_preferences()?;
+        assert!(config::load(&path)?.display == app.navigation.display);
+        std::fs::remove_file(path.with_added_extension("lock"))?;
+        std::fs::remove_file(path)
     }
 
     #[test]

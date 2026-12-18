@@ -193,7 +193,7 @@ fn run(args: Args) -> io::Result<()> {
             }
         }
     }
-    Ok(())
+    app.flush_preferences()
 }
 
 #[cfg(test)]

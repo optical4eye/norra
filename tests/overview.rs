@@ -328,7 +328,7 @@ fn live_apple_hardware_populates_overview_cards() {
             total_kib: 8_388_608,
             used_kib: 4_194_304,
         }),
-        apple: Some(AppleHardware {
+        apple: Some(std::sync::Arc::new(AppleHardware {
             chip_name: Some("Apple M4 Pro".to_owned()),
             uptime: Some(7930),
             cpu: Sensors {
@@ -361,7 +361,7 @@ fn live_apple_hardware_populates_overview_cards() {
                 },
             },
             memory_pressure: Some(MemoryPressure::Warning),
-        }),
+        })),
         ..Snapshot::default()
     };
     let state = overview_state();
