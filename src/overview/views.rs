@@ -224,19 +224,37 @@ fn chart_height(height: u16) -> u16 {
     (height / 2).max(4)
 }
 
+#[derive(Clone, Copy)]
+enum CoreRow<'a> {
+    Tier(&'a CpuTier),
+    Core(&'static str, usize, Option<u8>),
+}
+
+fn core_rows(metrics: Option<&Snapshot>) -> impl Iterator<Item = CoreRow<'_>> + Clone {
+    let tiers = cpu_tiers(metrics);
+    let generic = metrics
+        .filter(|_| tiers.is_empty())
+        .map_or(&[][..], |m| m.cores.as_slice());
+    tiers
+        .iter()
+        .flat_map(|tier| {
+            let (_, prefix) = core_labels(tier.kind);
+            let cores = tier
+                .cores
+                .iter()
+                .enumerate()
+                .map(move |(id, &usage)| CoreRow::Core(prefix, id, usage));
+            std::iter::once(CoreRow::Tier(tier)).chain(cores)
+        })
+        .chain(
+            generic
+                .iter()
+                .map(|&(id, usage)| CoreRow::Core("C", id, usage)),
+        )
+}
+
 pub fn cpu_rows(height: u16, metrics: Option<&Snapshot>) -> usize {
-    let rows = if let Some(hardware) = metrics
-        .and_then(|m| m.apple.as_ref())
-        .filter(|hardware| !hardware.cpu_tiers.is_empty())
-    {
-        hardware
-            .cpu_tiers
-            .iter()
-            .map(|tier| tier.cores.len() + 1)
-            .sum()
-    } else {
-        metrics.map_or(0, |m| m.cores.len())
-    };
+    let rows = core_rows(metrics).count();
     let body = height.saturating_sub(4);
     let visible = body.saturating_sub(chart_height(body) + 2);
     rows.saturating_sub(usize::from(visible))
@@ -274,77 +292,48 @@ fn cpu(
         colors.compute_panel,
     );
     line(frame, content, content.y, heading(colors, "Cores"));
-    let mut cores = Vec::new();
-    if let Some(hardware) = metrics
-        .and_then(|m| m.apple.as_ref())
-        .filter(|hardware| !hardware.cpu_tiers.is_empty())
-    {
-        for tier in &hardware.cpu_tiers {
-            cpu_tier_rows(
-                &mut cores,
-                tier.kind,
-                tier.frequency_mhz,
-                tier.active_percent,
-                tier.cores.iter().copied(),
-            );
-        }
-    } else if let Some(metrics) = metrics {
-        cores.extend(
-            metrics
-                .cores
-                .iter()
-                .map(|&(id, usage)| (format!("C{id}"), usage, false)),
-        );
-    }
-    if cores.is_empty() && content.height > 1 {
+    let rows = core_rows(metrics);
+    let count = rows.clone().count();
+    if count == 0 && content.height > 1 {
         line(frame, content, content.y + 1, vec![detail(colors, "N/A")]);
     }
     let visible = usize::from(content.height.saturating_sub(1));
-    let offset = offset.min(cores.len().saturating_sub(visible));
-    for (index, (label, usage, is_heading)) in
-        cores.into_iter().skip(offset).take(visible).enumerate()
-    {
+    let offset = offset.min(count.saturating_sub(visible));
+    for (index, entry) in rows.skip(offset).take(visible).enumerate() {
         let y = content.y + 1 + index as u16;
-        if is_heading {
-            line(
-                frame,
-                content,
-                y,
-                vec![
-                    Span::styled(label, colors.label()),
-                    detail(colors, "  "),
-                    percent(colors, usage.map(f64::from), COMPUTE_LOAD, false),
-                ],
-            );
-        } else {
-            core_meter(colors, frame, row(content, y), label, usage);
+        match entry {
+            CoreRow::Core(prefix, id, usage) => {
+                core_meter(
+                    colors,
+                    frame,
+                    row(content, y),
+                    format!("{prefix}{id}"),
+                    usage,
+                );
+            }
+            CoreRow::Tier(tier) => {
+                let (label, _) = core_labels(tier.kind);
+                let title = match tier.frequency_mhz {
+                    Some(mhz) => Span::styled(
+                        format!("{label}  {:.2} GHz", f64::from(mhz) / 1000.0),
+                        colors.label(),
+                    ),
+                    None => Span::styled(label, colors.label()),
+                };
+                let usage = tier.active_percent.map(f64::from);
+                line(
+                    frame,
+                    content,
+                    y,
+                    vec![
+                        title,
+                        detail(colors, "  "),
+                        percent(colors, usage, COMPUTE_LOAD, false),
+                    ],
+                );
+            }
         }
     }
-}
-
-fn cpu_tier_rows(
-    rows: &mut Vec<(String, Option<u8>, bool)>,
-    kind: CoreKind,
-    frequency: Option<u32>,
-    usage: Option<u8>,
-    values: impl IntoIterator<Item = Option<u8>>,
-) {
-    let (label, prefix) = match kind {
-        CoreKind::Super => ("S-cores", "S"),
-        CoreKind::Performance => ("P-cores", "P"),
-        CoreKind::Efficiency => ("E-cores", "E"),
-    };
-    let label = frequency.map_or_else(
-        || label.to_owned(),
-        |mhz| format!("{label}  {:.2} GHz", f64::from(mhz) / 1000.0),
-    );
-    rows.push((label, usage, true));
-    rows.extend(
-        values
-            .into_iter()
-            .enumerate()
-            .map(|(index, usage)| (format!("{prefix}{index}"), usage, false)),
-    );
 }
 
 fn memory(colors: &Palette, frame: &mut Frame, area: Rect, metrics: Option<&Snapshot>) {

@@ -9,7 +9,7 @@ use ratatui::{
 use crate::{
     history_chart::{HistoryChart, LoadMeter},
     interaction::{self, Context, GROUPS, Shortcut, VIEWS, View},
-    metrics::{CoreKind, Gpu, Memory, MemoryPressure, Sensors, Snapshot, Throughput},
+    metrics::{CoreKind, CpuTier, Gpu, Memory, MemoryPressure, Sensors, Snapshot, Throughput},
     process_ui::{self, Preferences, ProcessUi, Sort},
     settings::Display,
     theme::*,
@@ -27,6 +27,20 @@ mod process_menu;
 mod settings_menu;
 mod views;
 pub use views::{Navigation, cpu_rows, device_choices};
+
+fn cpu_tiers(metrics: Option<&Snapshot>) -> &[CpuTier] {
+    metrics
+        .and_then(|m| m.apple.as_ref())
+        .map_or(&[], |hw| &hw.cpu_tiers)
+}
+
+fn core_labels(kind: CoreKind) -> (&'static str, &'static str) {
+    match kind {
+        CoreKind::Super => ("S-cores", "S"),
+        CoreKind::Performance => ("P-cores", "P"),
+        CoreKind::Efficiency => ("E-cores", "E"),
+    }
+}
 
 pub struct Overview {
     pub gpu: bool,

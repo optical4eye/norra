@@ -88,8 +88,19 @@ fn start(refresh: Arc<Refresh>) -> Receiver<AppleHardware> {
     receiver
 }
 
+fn hardware_info(soc: &macmon::SocInfo) -> AppleHardware {
+    AppleHardware {
+        chip_name: (!soc.chip_name.is_empty()).then(|| soc.chip_name.clone()),
+        gpu: Gpu {
+            core_count: (soc.gpu_cores > 0).then_some(soc.gpu_cores),
+            ..Gpu::default()
+        },
+        ..AppleHardware::default()
+    }
+}
+
 fn initial_snapshot(soc: &macmon::SocInfo) -> AppleHardware {
-    let mut snapshot = snapshot(soc, None, &mut VecDeque::new());
+    let mut snapshot = hardware_info(soc);
 
     snapshot.cpu_tiers = soc
         .cpu_tiers
@@ -113,26 +124,16 @@ fn snapshot(
     metrics: Option<&macmon::Metrics>,
     history: &mut VecDeque<u8>,
 ) -> AppleHardware {
-    let mut snapshot = AppleHardware {
-        chip_name: (!soc.chip_name.is_empty()).then(|| soc.chip_name.clone()),
-        gpu: Gpu {
-            core_count: (soc.gpu_cores > 0).then_some(soc.gpu_cores),
-            ..Gpu::default()
-        },
-        ..AppleHardware::default()
-    };
+    let mut snapshot = hardware_info(soc);
     if let Some(metrics) = metrics {
         snapshot.uptime = metrics.uptime;
         snapshot.cpu_tiers = metrics
             .cpu_tiers
             .iter()
+            .filter(|tier| !tier.cores.is_empty())
             .filter_map(|tier| {
-                let kind = core_kind(&tier.label)?;
-                if tier.cores.is_empty() {
-                    return None;
-                }
                 Some(CpuTier {
-                    kind,
+                    kind: core_kind(&tier.label)?,
                     frequency_mhz: (tier.freq_mhz > 0).then_some(tier.freq_mhz),
                     active_percent: percent(tier.active_ratio),
                     cores: tier

@@ -58,13 +58,9 @@ pub(super) fn cores_card(
 ) {
     let area = card(colors, frame, outer, colors.compute_panel);
 
-    if let Some(hardware) = metrics.and_then(|m| m.apple.as_ref())
-        && !hardware.cpu_tiers.is_empty()
-    {
-        let tiers = &hardware.cpu_tiers[..hardware
-            .cpu_tiers
-            .len()
-            .min(usize::from(area.height.div_ceil(2)))];
+    let tiers = cpu_tiers(metrics);
+    if !tiers.is_empty() {
+        let tiers = &tiers[..tiers.len().min(usize::from(area.height.div_ceil(2)))];
         let mut next = area.y;
         let mut core_count: usize = tiers.iter().map(|tier| tier.cores.len().max(1)).sum();
         let mut budget = (usize::from(area.height) + 1 - tiers.len()).min(core_count);
@@ -76,9 +72,7 @@ pub(super) fn cores_card(
                 colors,
                 frame,
                 Rect::new(area.x, next, area.width, height as u16),
-                tier.kind,
-                tier.active_percent,
-                tier.cores.iter().copied(),
+                tier,
             );
             next += height as u16 + 1;
             budget -= height;
@@ -125,22 +119,17 @@ pub(super) fn cores_card(
     }
 }
 
-fn core_tier(
-    colors: &Palette,
-    frame: &mut Frame,
-    area: Rect,
-    kind: CoreKind,
-    usage: Option<u8>,
-    cores: impl ExactSizeIterator<Item = Option<u8>>,
-) {
-    let (label, prefix) = match kind {
-        CoreKind::Super => ("S-cores", "S"),
-        CoreKind::Performance => ("P-cores", "P"),
-        CoreKind::Efficiency => ("E-cores", "E"),
-    };
+fn core_tier(colors: &Palette, frame: &mut Frame, area: Rect, tier: &CpuTier) {
+    let (label, prefix) = core_labels(tier.kind);
+    let cores = tier.cores.iter().copied();
     let mut title = heading(colors, label);
     let count = format!(" ({})", cores.len());
-    let usage = percent(colors, usage.map(f64::from), COMPUTE_LOAD, false);
+    let usage = percent(
+        colors,
+        tier.active_percent.map(f64::from),
+        COMPUTE_LOAD,
+        false,
+    );
     let heading_width = if area.width >= 42 { 22 } else { 20 };
     let spacing = if title.iter().map(Span::width).sum::<usize>() + count.len() + 3 + usage.width()
         <= heading_width

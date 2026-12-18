@@ -156,234 +156,84 @@ pub struct ShortcutGroup {
     pub entries: &'static [Shortcut],
 }
 
-pub const GROUPS: &[ShortcutGroup] = &[
-    ShortcutGroup {
-        label: "Navigation",
-        entries: &[
-            movement(KeyCode::Up, Action::Up, "↑", "Up"),
-            movement(KeyCode::Down, Action::Down, "↓", "Down"),
-            movement(KeyCode::PageUp, Action::PageUp, "PgUp", "Page up"),
-            movement(KeyCode::PageDown, Action::PageDown, "PgDn", "Page down"),
-        ],
-    },
-    ShortcutGroup {
-        label: "Processes",
-        entries: &[
-            movement(KeyCode::Home, Action::First, "Home", "First row"),
-            movement(KeyCode::End, Action::Last, "End", "Last row"),
-            shortcut(
-                KeyCode::Char('/'),
-                Action::Search,
-                Scope::ProcessScreen,
-                "/",
-                "Search",
-                true,
-            ),
-            shortcut(
-                KeyCode::Char('s'),
-                Action::Sort,
-                Scope::ProcessScreen,
-                "s",
-                "Sort",
-                true,
-            ),
-            shortcut(
-                KeyCode::Char('c'),
-                Action::Columns,
-                Scope::Only(Context::Screen(View::Processes)),
-                "c",
-                "Columns",
-                true,
-            ),
-            shortcut(
-                KeyCode::Enter,
-                Action::Details,
-                Scope::ProcessScreen,
-                "Enter",
-                "Details",
-                true,
-            ),
-            shortcut(
-                KeyCode::Char('k'),
-                Action::Signal,
-                Scope::ProcessScreen,
-                "k",
-                "Signal",
-                true,
-            ),
-            shortcut(
-                KeyCode::Enter,
-                Action::Confirm,
-                Scope::Only(Context::Search),
-                "Enter",
-                "Apply",
-                true,
-            ),
-            shortcut(
-                KeyCode::Backspace,
-                Action::Erase,
-                Scope::Only(Context::Search),
-                "Backspace",
-                "Erase",
-                false,
-            ),
-            shortcut(
-                KeyCode::Left,
-                Action::Left,
-                Scope::Only(Context::Sort),
-                "←",
-                "Ascending",
-                false,
-            ),
-            shortcut(
-                KeyCode::Right,
-                Action::Right,
-                Scope::Only(Context::Sort),
-                "→",
-                "Descending",
-                false,
-            ),
-            shortcut(
-                KeyCode::Enter,
-                Action::Confirm,
-                Scope::Only(Context::Sort),
-                "Enter",
-                "Apply",
-                true,
-            ),
-            shortcut(
-                KeyCode::Enter,
-                Action::Confirm,
-                Scope::Only(Context::Columns),
-                "Enter",
-                "Toggle",
-                true,
-            ),
-            shortcut(
-                KeyCode::Enter,
-                Action::Confirm,
-                Scope::Only(Context::Signal),
-                "Enter",
-                "Confirm",
-                true,
-            ),
-            shortcut(
-                KeyCode::Esc,
-                Action::Back,
-                Scope::Only(Context::Signal),
-                "Esc",
-                "Cancel",
-                true,
-            ),
-        ],
-    },
-    ShortcutGroup {
-        label: "Views",
-        entries: &[
-            Shortcut {
-                code: KeyCode::Char('v'),
-                action: Action::Views,
-                scope: Scope::Screen,
-                key: "v",
-                label: "Views",
-                footer: true,
-            },
-            Shortcut {
-                code: KeyCode::Enter,
-                action: Action::Open,
-                scope: Scope::Only(Context::Views),
-                key: "Enter",
-                label: "Open",
-                footer: true,
-            },
-        ],
-    },
-    ShortcutGroup {
-        label: "Application",
-        entries: &[
-            shortcut(
-                KeyCode::Char(','),
-                Action::Settings,
-                Scope::Screen,
-                ",",
-                "Settings",
-                true,
-            ),
-            shortcut(
-                KeyCode::Left,
-                Action::Left,
-                Scope::Only(Context::Settings),
-                "←",
-                "Previous value",
-                false,
-            ),
-            shortcut(
-                KeyCode::Right,
-                Action::Right,
-                Scope::Only(Context::Settings),
-                "→",
-                "Next value",
-                false,
-            ),
-            shortcut(
-                KeyCode::Enter,
-                Action::Confirm,
-                Scope::Only(Context::Settings),
-                "Enter",
-                "Change / Reset",
-                true,
-            ),
-            shortcut(
-                KeyCode::Enter,
-                Action::Confirm,
-                Scope::Only(Context::ResetSettings),
-                "Enter",
-                "Reset",
-                true,
-            ),
-            shortcut(
-                KeyCode::Esc,
-                Action::Back,
-                Scope::Only(Context::ResetSettings),
-                "Esc",
-                "Cancel",
-                true,
-            ),
-            Shortcut {
-                code: KeyCode::Char('?'),
-                action: Action::Help,
-                scope: Scope::Screen,
-                key: "?",
-                label: "Help",
-                footer: true,
-            },
-            Shortcut {
-                code: KeyCode::Char('q'),
-                action: Action::Quit,
-                scope: Scope::Screen,
-                key: "q",
-                label: "Quit",
-                footer: true,
-            },
-            Shortcut {
-                code: KeyCode::Esc,
-                action: Action::Back,
-                scope: Scope::Back,
-                key: "Esc",
-                label: "Back",
-                footer: true,
-            },
-            Shortcut {
-                code: KeyCode::Esc,
-                action: Action::Back,
-                scope: Scope::Only(Context::Help),
-                key: "Esc",
-                label: "Close help",
-                footer: true,
-            },
-        ],
-    },
-];
+pub const GROUPS: &[ShortcutGroup] = {
+    use KeyCode::{Backspace, Char, Enter};
+    use Scope::{Only, Screen};
+    &[
+        ShortcutGroup {
+            label: "Navigation",
+            entries: &[
+                movement(KeyCode::Up, Action::Up, "↑", "Up"),
+                movement(KeyCode::Down, Action::Down, "↓", "Down"),
+                movement(KeyCode::PageUp, Action::PageUp, "PgUp", "Page up"),
+                movement(KeyCode::PageDown, Action::PageDown, "PgDn", "Page down"),
+            ],
+        },
+        ShortcutGroup {
+            label: "Processes",
+            entries: &[
+                movement(KeyCode::Home, Action::First, "Home", "First row"),
+                movement(KeyCode::End, Action::Last, "End", "Last row"),
+                process(Char('/'), Action::Search, "/", "Search"),
+                process(Char('s'), Action::Sort, "s", "Sort"),
+                shortcut(
+                    Char('c'),
+                    Action::Columns,
+                    Only(Context::Screen(View::Processes)),
+                    "c",
+                    "Columns",
+                    true,
+                ),
+                process(Enter, Action::Details, "Enter", "Details"),
+                process(Char('k'), Action::Signal, "k", "Signal"),
+                confirm(Context::Search, "Apply"),
+                shortcut(
+                    Backspace,
+                    Action::Erase,
+                    Only(Context::Search),
+                    "Backspace",
+                    "Erase",
+                    false,
+                ),
+                left(Context::Sort, "Ascending"),
+                right(Context::Sort, "Descending"),
+                confirm(Context::Sort, "Apply"),
+                confirm(Context::Columns, "Toggle"),
+                confirm(Context::Signal, "Confirm"),
+                back(Only(Context::Signal), "Cancel"),
+            ],
+        },
+        ShortcutGroup {
+            label: "Views",
+            entries: &[
+                shortcut(Char('v'), Action::Views, Screen, "v", "Views", true),
+                shortcut(
+                    Enter,
+                    Action::Open,
+                    Only(Context::Views),
+                    "Enter",
+                    "Open",
+                    true,
+                ),
+            ],
+        },
+        ShortcutGroup {
+            label: "Application",
+            entries: &[
+                shortcut(Char(','), Action::Settings, Screen, ",", "Settings", true),
+                left(Context::Settings, "Previous value"),
+                right(Context::Settings, "Next value"),
+                confirm(Context::Settings, "Change / Reset"),
+                confirm(Context::ResetSettings, "Reset"),
+                back(Only(Context::ResetSettings), "Cancel"),
+                shortcut(Char('?'), Action::Help, Screen, "?", "Help", true),
+                shortcut(Char('q'), Action::Quit, Screen, "q", "Quit", true),
+                back(Scope::Back, "Back"),
+                back(Only(Context::Help), "Close help"),
+            ],
+        },
+    ]
+};
 
 const fn shortcut(
     code: KeyCode,
@@ -409,14 +259,53 @@ const fn movement(
     key: &'static str,
     label: &'static str,
 ) -> Shortcut {
-    Shortcut {
-        code,
-        action,
-        scope: Scope::Movement,
-        key,
+    shortcut(code, action, Scope::Movement, key, label, false)
+}
+
+const fn process(
+    code: KeyCode,
+    action: Action,
+    key: &'static str,
+    label: &'static str,
+) -> Shortcut {
+    shortcut(code, action, Scope::ProcessScreen, key, label, true)
+}
+
+const fn left(context: Context, label: &'static str) -> Shortcut {
+    shortcut(
+        KeyCode::Left,
+        Action::Left,
+        Scope::Only(context),
+        "←",
         label,
-        footer: false,
-    }
+        false,
+    )
+}
+
+const fn right(context: Context, label: &'static str) -> Shortcut {
+    shortcut(
+        KeyCode::Right,
+        Action::Right,
+        Scope::Only(context),
+        "→",
+        label,
+        false,
+    )
+}
+
+const fn confirm(context: Context, label: &'static str) -> Shortcut {
+    shortcut(
+        KeyCode::Enter,
+        Action::Confirm,
+        Scope::Only(context),
+        "Enter",
+        label,
+        true,
+    )
+}
+
+const fn back(scope: Scope, label: &'static str) -> Shortcut {
+    shortcut(KeyCode::Esc, Action::Back, scope, "Esc", label, true)
 }
 
 fn shortcuts(context: Context) -> impl Iterator<Item = &'static Shortcut> {

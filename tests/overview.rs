@@ -322,6 +322,31 @@ fn missing_metrics_never_display_sample_data() {
 }
 
 #[test]
+fn cpu_scroll_keeps_tier_boundaries_and_clamps_to_the_last_core() {
+    let snapshot = fixtures::snapshot();
+    let limit = overview::cpu_rows(24, Some(&snapshot));
+    assert_eq!(limit, 4);
+    let render = |cpu_offset| {
+        let nav = Navigation {
+            view: View::Cpu,
+            cpu_offset,
+            ..Default::default()
+        };
+        screen_with(80, 24, &overview_state(), &nav, Some(&snapshot))
+    };
+    let bottom = render(limit);
+    assert_eq!(bottom, render(usize::MAX));
+    assert!(!bottom.contains("P2"));
+    let mut rows = bottom.lines().skip_while(|line| !line.contains("P3"));
+    for label in ["P3", "E-cores", "E0", "E1", "E2", "E3", "E4", "E5"] {
+        assert!(
+            rows.next().is_some_and(|line| line.contains(label)),
+            "{label}"
+        );
+    }
+}
+
+#[test]
 fn core_labels_are_stable_before_the_first_load_measurement() {
     let mut snapshot = fixtures::snapshot();
     let hardware = std::sync::Arc::get_mut(snapshot.apple.as_mut().unwrap()).unwrap();
