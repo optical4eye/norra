@@ -16,6 +16,7 @@ pub(super) struct Collector {
     receiver: Receiver<AppleHardware>,
     last: Instant,
     current: Option<Arc<AppleHardware>>,
+    initializing: bool,
 }
 
 impl Collector {
@@ -24,16 +25,24 @@ impl Collector {
             receiver: start(Arc::clone(refresh)),
             last: Instant::now(),
             current: None,
+            initializing: true,
         }
+    }
+
+    pub(super) fn initializing(&self) -> bool {
+        self.initializing
     }
 
     pub(super) fn poll(&mut self, refresh: &Arc<Refresh>) -> Option<Arc<AppleHardware>> {
         match self.receiver.try_recv() {
             Ok(sample) => {
-                self.current = Some(Arc::new(sample));
+                self.initializing = false;
+                // The topology and first measurement can arrive in the same tick.
+                self.current = Some(Arc::new(self.receiver.try_iter().last().unwrap_or(sample)));
                 self.last = Instant::now();
             }
             Err(mpsc::TryRecvError::Disconnected) => {
+                self.initializing = false;
                 self.current = None;
                 if self.last.elapsed() >= std::time::Duration::from_secs(30) {
                     *self = Self::new(refresh);
@@ -41,6 +50,7 @@ impl Collector {
             }
             Err(mpsc::TryRecvError::Empty) => {
                 if self.last.elapsed() > *refresh.interval.lock().unwrap() * 3 {
+                    self.initializing = false;
                     self.current = None;
                 }
             }
@@ -50,12 +60,19 @@ impl Collector {
 }
 
 fn start(refresh: Arc<Refresh>) -> Receiver<AppleHardware> {
-    let (sender, receiver) = mpsc::sync_channel(1);
+    let (sender, receiver) = mpsc::sync_channel(2);
     thread::spawn(move || {
         let Ok(mut sampler) = macmon::Sampler::new() else {
             return;
         };
         let mut history = VecDeque::with_capacity(HISTORY_LENGTH);
+        // Core types are known before the first load measurement.
+        if sender
+            .send(initial_snapshot(sampler.get_soc_info()))
+            .is_err()
+        {
+            return;
+        }
         // Give the first counter sample a full interval after initialization.
         refresh.wait(Instant::now());
         loop {
@@ -69,6 +86,26 @@ fn start(refresh: Arc<Refresh>) -> Receiver<AppleHardware> {
         }
     });
     receiver
+}
+
+fn initial_snapshot(soc: &macmon::SocInfo) -> AppleHardware {
+    let mut snapshot = snapshot(soc, None, &mut VecDeque::new());
+
+    snapshot.cpu_tiers = soc
+        .cpu_tiers
+        .iter()
+        .filter(|tier| tier.cores > 0)
+        .filter_map(|tier| {
+            Some(CpuTier {
+                kind: core_kind(&tier.label)?,
+                frequency_mhz: None,
+                active_percent: None,
+                cores: vec![None; usize::from(tier.cores)],
+            })
+        })
+        .collect();
+    snapshot.cpu_tiers.sort_by_key(|tier| tier.kind);
+    snapshot
 }
 
 fn snapshot(
@@ -90,12 +127,7 @@ fn snapshot(
             .cpu_tiers
             .iter()
             .filter_map(|tier| {
-                let kind = match tier.label.as_str() {
-                    "S" => CoreKind::Super,
-                    "P" => CoreKind::Performance,
-                    "E" => CoreKind::Efficiency,
-                    _ => return None,
-                };
+                let kind = core_kind(&tier.label)?;
                 if tier.cores.is_empty() {
                     return None;
                 }
@@ -111,7 +143,6 @@ fn snapshot(
                 })
             })
             .collect();
-        snapshot.cpu_tiers.sort_by_key(|tier| tier.kind);
         snapshot.memory_pressure = match metrics.memory.pressure_level {
             Some(0) => Some(MemoryPressure::Normal),
             Some(1) => Some(MemoryPressure::Warning),
@@ -139,6 +170,8 @@ fn snapshot(
         }
     }
 
+    snapshot.cpu_tiers.sort_by_key(|tier| tier.kind);
+
     if let Some(usage) = snapshot.gpu.active_percent {
         if history.len() == HISTORY_LENGTH {
             history.pop_front();
@@ -150,6 +183,15 @@ fn snapshot(
     }
     snapshot.gpu.history.extend(history.iter().copied());
     snapshot
+}
+
+fn core_kind(label: &str) -> Option<CoreKind> {
+    match label {
+        "S" => Some(CoreKind::Super),
+        "P" => Some(CoreKind::Performance),
+        "E" => Some(CoreKind::Efficiency),
+        _ => None,
+    }
 }
 
 fn percent(ratio: f32) -> Option<u8> {
@@ -167,6 +209,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn topology_precedes_load_and_uses_the_same_tier_order() {
+        let soc = macmon::SocInfo {
+            cpu_tiers: [("E", 4), ("P", 6)]
+                .into_iter()
+                .map(|(label, cores)| macmon::CpuTierInfo {
+                    label: label.into(),
+                    cores,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let initial = initial_snapshot(&soc);
+        assert_eq!(initial.cpu_tiers.len(), 2);
+        assert!(initial.cpu_tiers[0].kind == CoreKind::Performance);
+        assert_eq!(initial.cpu_tiers[0].cores, vec![None; 6]);
+        assert!(initial.cpu_tiers[1].kind == CoreKind::Efficiency);
+        assert_eq!(initial.cpu_tiers[1].cores, vec![None; 4]);
+    }
+
+    #[test]
     fn polls_share_the_same_hardware_until_a_new_sample_arrives() {
         let refresh = Arc::new(Refresh::new(5000));
         let (sender, receiver) = mpsc::sync_channel(1);
@@ -174,11 +237,18 @@ mod tests {
             receiver,
             last: Instant::now(),
             current: None,
+            initializing: true,
         };
+        assert!(collector.poll(&refresh).is_none());
+        assert!(collector.initializing());
         sender.send(AppleHardware::default()).unwrap();
         let first = collector.poll(&refresh).unwrap();
+        assert!(!collector.initializing());
         assert!(Arc::ptr_eq(&first, &collector.poll(&refresh).unwrap()));
         sender.send(AppleHardware::default()).unwrap();
         assert!(!Arc::ptr_eq(&first, &collector.poll(&refresh).unwrap()));
+        drop(sender);
+        assert!(collector.poll(&refresh).is_none());
+        assert!(!collector.initializing());
     }
 }

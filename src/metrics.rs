@@ -244,19 +244,28 @@ fn collect(sender: &std::sync::mpsc::SyncSender<Snapshot>, refresh: &Arc<Refresh
         let cpu_percent = cpu.as_ref().zip(previous_cpu.as_ref()).and_then(
             |(current, previous): (&CpuTimes, &CpuTimes)| current.total.busy_since(previous.total),
         );
-        let cores = cpu.as_ref().map_or_else(Vec::new, |current| {
-            current
-                .cores
-                .iter()
-                .map(|(&id, &times)| {
-                    let percent = previous_cpu
-                        .as_ref()
-                        .and_then(|previous| previous.cores.get(&id))
-                        .and_then(|&previous| times.busy_since(previous));
-                    (id, percent)
-                })
-                .collect()
-        });
+        #[cfg(target_arch = "aarch64")]
+        let (hardware, initializing) = (apple.poll(refresh), apple.initializing());
+        #[cfg(not(target_arch = "aarch64"))]
+        let (hardware, initializing): (Option<Arc<AppleHardware>>, bool) = (None, false);
+        // Generic C0, C1, ... labels are a fallback for unknown topology only.
+        let generic = !initializing && hardware.as_ref().is_none_or(|hw| hw.cpu_tiers.is_empty());
+        let cores = cpu
+            .as_ref()
+            .filter(|_| generic)
+            .map_or_else(Vec::new, |current| {
+                current
+                    .cores
+                    .iter()
+                    .map(|(&id, &times)| {
+                        let percent = previous_cpu
+                            .as_ref()
+                            .and_then(|previous| previous.cores.get(&id))
+                            .and_then(|&previous| times.busy_since(previous));
+                        (id, percent)
+                    })
+                    .collect()
+            });
         previous_cpu = cpu;
         if let Some(percent) = cpu_percent {
             if history.len() == HISTORY_LENGTH {
@@ -298,10 +307,7 @@ fn collect(sender: &std::sync::mpsc::SyncSender<Snapshot>, refresh: &Arc<Refresh
             interface_info,
             disk_volumes,
             processes: processes.update(readings, Instant::now()),
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            apple: apple.poll(refresh),
-            #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-            apple: None,
+            apple: hardware,
         };
         if let Err(TrySendError::Disconnected(_)) = sender.try_send(snapshot) {
             break;

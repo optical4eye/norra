@@ -322,6 +322,37 @@ fn missing_metrics_never_display_sample_data() {
 }
 
 #[test]
+fn core_labels_are_stable_before_the_first_load_measurement() {
+    let mut snapshot = fixtures::snapshot();
+    let hardware = std::sync::Arc::get_mut(snapshot.apple.as_mut().unwrap()).unwrap();
+    for tier in &mut hardware.cpu_tiers {
+        tier.active_percent = None;
+        tier.frequency_mhz = None;
+        tier.cores.fill(None);
+    }
+    snapshot.cores = vec![(0, None)];
+    for view in [View::Overview, View::Cpu] {
+        let nav = Navigation {
+            view,
+            ..Default::default()
+        };
+        let screen = screen_with(160, 50, &overview_state(), &nav, Some(&snapshot));
+        assert!(screen.contains("P0") && screen.contains("E0"));
+        assert!(!screen.contains("C0"));
+    }
+    snapshot.apple = None;
+    snapshot.cores[0].1 = Some(42);
+    for view in [View::Overview, View::Cpu] {
+        let nav = Navigation {
+            view,
+            ..Default::default()
+        };
+        let screen = screen_with(160, 50, &overview_state(), &nav, Some(&snapshot));
+        assert!(screen.contains("C0"));
+    }
+}
+
+#[test]
 fn live_apple_hardware_populates_overview_cards() {
     let snapshot = Snapshot {
         ram: Some(Memory {
