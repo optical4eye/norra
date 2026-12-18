@@ -161,6 +161,7 @@ pub fn snapshot() -> Snapshot {
         processes: PROCESSES
             .iter()
             .map(|p| metrics::Process {
+                parent_pid: 0,
                 id: ProcessId {
                     pid: p.pid,
                     started: 1,
@@ -211,6 +212,7 @@ pub fn snapshot() -> Snapshot {
             used_kib: 320000,
         }),
         apple: Some(std::sync::Arc::new(AppleHardware {
+            fan_rpm: Vec::new(),
             chip_name: Some("Apple M4".into()),
             uptime: Some(45240),
             cpu: Sensors {

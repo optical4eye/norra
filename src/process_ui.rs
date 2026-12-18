@@ -1,3 +1,4 @@
+mod tree;
 use std::{cell::RefCell, cmp::Ordering, fmt::Write, rc::Rc, time::Instant};
 
 use crate::metrics::{Process, ProcessDetails, ProcessId, Snapshot};
@@ -121,7 +122,60 @@ pub struct ProcessUi {
     pub previous_query: Option<String>,
     pub modal: Option<Modal>,
     pub preferences: Preferences,
+    tree_mode: bool,
     cache: RefCell<RowCache>,
+}
+
+impl ProcessUi {
+    pub fn toggle_tree(&mut self) {
+        self.tree_mode = !self.tree_mode;
+        self.cache.get_mut().sample = None;
+    }
+
+    pub fn tree_active(&self) -> bool {
+        self.tree_mode && self.query.trim().is_empty()
+    }
+
+    pub fn direct_order(&self) -> bool {
+        !self.tree_mode
+            && self.query.trim().is_empty()
+            && self.preferences.sort == Sort::Cpu
+            && self.preferences.descending
+    }
+
+    pub fn set_expanded(&mut self, snapshot: &Snapshot, selected: usize, expand: bool) {
+        if !self.tree_active() {
+            return;
+        }
+        let Some(process) = items(self, snapshot).nth(selected) else {
+            return;
+        };
+        let cache = self.cache.get_mut();
+        let Some(tree) = cache.tree.as_mut() else {
+            return;
+        };
+        if tree.branches[selected].expanded == Some(!expand) {
+            if expand {
+                tree.collapsed.remove(&process.id);
+            } else {
+                tree.collapsed.insert(process.id);
+            }
+            cache.sample = None;
+        }
+    }
+
+    pub(crate) fn tree_prefix(&self, index: usize, width: usize) -> Option<String> {
+        let branch = *self.cache.borrow().tree.as_ref()?.branches.get(index)?;
+        let marker = match branch.expanded {
+            Some(true) => "▾ ",
+            Some(false) => "▸ ",
+            None if branch.has_sibling => "├ ",
+            None if branch.depth > 0 => "└ ",
+            None => "  ",
+        };
+        let indent = (branch.depth * 2).min(width.saturating_sub(7));
+        Some(format!("{:indent$}{marker}", ""))
+    }
 }
 
 impl Process {
@@ -146,6 +200,7 @@ struct RowCache {
     query: String,
     indices: Rc<Vec<usize>>,
     commands: Vec<String>,
+    tree: Option<tree::Tree>,
 }
 
 impl RowCache {
@@ -211,6 +266,9 @@ impl RowCache {
         if prefs.sort != Sort::Cpu || !prefs.descending {
             sort_indices(indices, processes, &self.commands, prefs);
         }
+        if ui.tree_active() {
+            self.tree.get_or_insert_default().layout(processes, indices);
+        }
         Rc::clone(&self.indices)
     }
 }
@@ -242,8 +300,7 @@ pub fn items<'a>(
     ui: &ProcessUi,
     snapshot: &'a Snapshot,
 ) -> impl ExactSizeIterator<Item = &'a Process> + use<'a> {
-    let prefs = ui.preferences;
-    let direct = prefs.sort == Sort::Cpu && prefs.descending && ui.query.trim().is_empty();
+    let direct = ui.direct_order();
     let indices = (!direct).then(|| ui.cache.borrow_mut().indices(ui, snapshot));
     let processes = &snapshot.processes;
     let len = indices.as_ref().map_or(processes.len(), |rows| rows.len());
@@ -313,6 +370,7 @@ mod tests {
         let processes = [(31, "Beta"), (20, "alpha"), (12, "ALPHA"), (43, "Тест")]
             .into_iter()
             .map(|(pid, name)| Process {
+                parent_pid: 0,
                 id: ProcessId { pid, started: 1 },
                 command: name.to_owned(),
                 user: (pid == 31).then(|| "Admin".to_owned()),
@@ -331,6 +389,57 @@ mod tests {
 
     fn pids(ui: &ProcessUi, snapshot: &Snapshot) -> Vec<u32> {
         items(ui, snapshot).map(|p| p.id.pid).collect()
+    }
+
+    #[test]
+    fn tree_sorts_siblings_and_search_reaches_collapsed_descendants() {
+        let mut data = snapshot();
+        data.processes[0].parent_pid = 20;
+        data.processes[2].parent_pid = 20;
+        data.processes[3].parent_pid = 31;
+        let mut ui = ProcessUi::default();
+        ui.toggle_tree();
+        assert_eq!(pids(&ui, &data), [20, 31, 43, 12]);
+        let cached = Rc::clone(&ui.cache.borrow().indices);
+        assert_eq!(pids(&ui, &data), [20, 31, 43, 12]);
+        assert!(Rc::ptr_eq(&cached, &ui.cache.borrow().indices));
+        ui.set_expanded(&data, 1, false);
+        assert_eq!(pids(&ui, &data), [20, 31, 12]);
+        ui.set_expanded(&data, 0, false);
+        assert_eq!(pids(&ui, &data), [20]);
+        ui.query = "Тест".into();
+        assert_eq!(pids(&ui, &data), [43]);
+        ui.query.clear();
+        ui.set_expanded(&data, 0, true);
+        ui.preferences.sort = Sort::Pid;
+        ui.preferences.descending = false;
+        assert_eq!(pids(&ui, &data), [20, 12, 31]);
+        ui.set_expanded(&data, 2, true);
+        assert_eq!(pids(&ui, &data), [20, 12, 31, 43]);
+        ui.toggle_tree();
+        assert_eq!(pids(&ui, &data), [12, 20, 31, 43]);
+    }
+
+    #[test]
+    fn tree_handles_missing_parents_cycles_and_pid_reuse() {
+        let mut data = snapshot();
+        let mut ui = ProcessUi::default();
+        ui.toggle_tree();
+        data.processes[0].parent_pid = 20;
+        data.processes[1].parent_pid = 31;
+        data.processes[2].parent_pid = 999;
+        data.processes[3].parent_pid = 43;
+        let mut all = pids(&ui, &data);
+        all.sort_unstable();
+        assert_eq!(all, [12, 20, 31, 43]);
+        data.processes[1].parent_pid = 0;
+        data.sampled_at = None;
+        ui.set_expanded(&data, 0, false);
+        assert_eq!(pids(&ui, &data), [20, 12, 43]);
+        data.processes[1].id.started = 2;
+        assert_eq!(pids(&ui, &data), [31, 20, 12, 43]);
+        data.processes[0].id.started = 3;
+        assert_eq!(pids(&ui, &data), [20, 31, 12, 43]);
     }
 
     #[test]

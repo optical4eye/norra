@@ -150,6 +150,14 @@ pub(super) fn process_action(
         return;
     }
     match action {
+        Action::Tree => {
+            let id = selected_id(ui, state, snapshot);
+            ui.toggle_tree();
+            restore_selection(state, ui, snapshot, id, follow);
+        }
+        Action::Left | Action::Right => {
+            ui.set_expanded(snapshot, state.selected, action == Action::Right);
+        }
         Action::Search => ui.previous_query = Some(ui.query.clone()),
         Action::Sort => {
             ui.modal = Some(Modal::Sort {

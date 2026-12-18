@@ -112,6 +112,7 @@ fn read_process(pid: i32, timebase: &Timebase) -> Option<Reading> {
     });
 
     Some(Reading {
+        parent_pid: bsd.pbi_ppid,
         id: ProcessId {
             pid: pid as u32,
             started: version,

@@ -127,6 +127,7 @@ fn snapshot(
     let mut snapshot = hardware_info(soc);
     if let Some(metrics) = metrics {
         snapshot.uptime = metrics.uptime;
+        snapshot.fan_rpm = metrics.fans.iter().map(|fan| fan.rpm).collect();
         snapshot.cpu_tiers = metrics
             .cpu_tiers
             .iter()

@@ -10,12 +10,13 @@ use crate::{
     history_chart::{HistoryChart, LoadMeter},
     interaction::{self, Context, GROUPS, Shortcut, VIEWS, View},
     metrics::{CoreKind, CpuTier, Gpu, Memory, MemoryPressure, Sensors, Snapshot, Throughput},
-    process_ui::{self, Preferences, ProcessUi, Sort},
+    process_ui::{self, ProcessUi, Sort},
     settings::Display,
     theme::*,
 };
 
 mod cards;
+mod compact;
 use cards::*;
 mod table;
 use table::*;
@@ -122,7 +123,7 @@ fn render_overview(
         return;
     }
     if area.width < 72 || area.height < 22 {
-        compact(colors, frame, area, state, metrics, context, processes);
+        compact::overview(colors, frame, state, metrics, context, navigation);
         return;
     }
 
@@ -193,6 +194,13 @@ fn render_overview(
     };
     let cpu = Rect::new(area.x, top, cpu_width, top_height);
     cpu_card(colors, frame, cpu, metrics, display);
+    fan_readings(
+        colors,
+        frame,
+        Rect::new(cpu.x + 1, cpu.y, cpu.width - 2, 1),
+        metrics,
+        17,
+    );
     if display.cpu_cores {
         cores_card(
             colors,
@@ -304,47 +312,28 @@ fn render_overview(
     render_rows(colors, frame, table, state, metrics, processes);
 }
 
-fn compact(
+fn fan_readings(
     colors: &Palette,
     frame: &mut Frame,
     area: Rect,
-    state: &Overview,
     metrics: Option<&Snapshot>,
-    context: Context,
-    processes: &ProcessUi,
+    reserved: usize,
 ) {
-    let title = vec![Span::styled("norra", colors.label())];
-
-    line(frame, area, area.y, title);
-    let footer = area.bottom() - 1;
-    let mut top = area.y + 1;
-    if area.height >= 8 && area.width >= 19 {
-        let (cpu, memory) = (
-            metrics.and_then(|m| m.cpu_percent).map(f64::from),
-            metrics.and_then(|m| m.ram).map(Memory::percent),
-        );
-        line(
-            frame,
-            area,
-            top,
-            vec![
-                detail(colors, "CPU "),
-                percent(colors, cpu, COMPUTE_LOAD, false),
-                detail(colors, "  Mem "),
-                percent(colors, memory.map(f64::from), MEMORY_LOAD, false),
-            ],
-        );
-        top += 1;
+    use std::fmt::Write;
+    let Some(apple) = metrics.and_then(|m| m.apple.as_ref()) else {
+        return;
+    };
+    let Some((first, rest)) = apple.fan_rpm.split_first() else {
+        return;
+    };
+    let mut text = format!("Fan {first}");
+    for rpm in rest {
+        write!(text, "/{rpm}").unwrap();
     }
-    render_rows(
-        colors,
-        frame,
-        Rect::new(area.x, top, area.width, footer - top),
-        state,
-        metrics,
-        processes,
-    );
-    draw_footer(colors, frame, area, footer, context);
+    text.push_str(" RPM");
+    if text.len() + reserved <= usize::from(area.width) {
+        right(frame, area, area.y, vec![detail(colors, text)]);
+    }
 }
 
 fn card(colors: &Palette, frame: &mut Frame, area: Rect, color: Color) -> Rect {

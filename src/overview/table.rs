@@ -59,7 +59,7 @@ pub(super) fn render_rows(
                 frame,
                 area,
                 state.selected.min(rows.len() - 1),
-                ui.preferences,
+                ui,
                 rows,
                 total_bytes,
             );
@@ -126,10 +126,12 @@ fn process_table<'a>(
     frame: &mut Frame,
     area: Rect,
     selected: usize,
-    preferences: Preferences,
+    ui: &ProcessUi,
     rows: impl Iterator<Item = &'a Process>,
     total_bytes: Option<u64>,
 ) {
+    let preferences = ui.preferences;
+    let tree = ui.tree_active();
     let marker = area.width >= 18;
     let wide = area.width >= 100;
     let full = area.width >= 72;
@@ -162,6 +164,20 @@ fn process_table<'a>(
         columns.extend([(4, "MEM"), (5, "IO R/W"), (6, "TIME+")]);
     }
     columns.retain(|(index, _)| preferences.visible(*index));
+    let command_width = usize::from(area.width).saturating_sub(
+        columns
+            .iter()
+            .map(|(index, _)| widths[*index] + spacing)
+            .sum::<usize>()
+            + if marker { 2 } else { 0 },
+    );
+    let command_label = if tree && command_width >= 13 {
+        "TREE ←/→"
+    } else if tree {
+        "TREE"
+    } else {
+        "COMMAND"
+    };
     let header = Row::new(
         columns
             .iter()
@@ -186,7 +202,7 @@ fn process_table<'a>(
                 Cell::from(text).style(style)
             })
             .chain([
-                Cell::from(format!("COMMAND{}", preferences.arrow(7))).style(
+                Cell::from(format!("{command_label}{}", preferences.arrow(7))).style(
                     if preferences.sort == Sort::Command {
                         colors.value()
                     } else {
@@ -198,10 +214,18 @@ fn process_table<'a>(
 
     let rows = rows.skip(offset).take(count).enumerate().map(|(i, p)| {
         let index = offset + i;
+        let command = if tree && let Some(prefix) = ui.tree_prefix(index, command_width) {
+            Cell::from(Line::from(vec![
+                accent(prefix, colors.muted),
+                Span::raw(p.command.as_str()),
+            ]))
+        } else {
+            Cell::from(p.command.as_str())
+        };
         let cells = columns
             .iter()
             .map(|&(column, _)| process_cell(colors, p, column, widths[column], total_bytes))
-            .chain([Cell::from(p.command.as_str())]);
+            .chain([command]);
         let style = if index == selected {
             Style::new().bg(colors.selection)
         } else if index % 2 == 1 {

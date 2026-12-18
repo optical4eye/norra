@@ -26,6 +26,7 @@ pub struct ProcessId {
 }
 
 pub struct Process {
+    pub parent_pid: u32,
     pub user: Option<String>,
     pub id: ProcessId,
     pub command: String,
@@ -115,6 +116,7 @@ pub struct Snapshot {
 
 #[derive(Default)]
 pub struct AppleHardware {
+    pub fan_rpm: Vec<u32>,
     pub chip_name: Option<String>,
     pub uptime: Option<u64>,
     pub cpu: Sensors,

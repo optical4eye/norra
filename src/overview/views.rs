@@ -118,7 +118,15 @@ pub(super) fn render(
     if area.is_empty() {
         return;
     }
-    let inset = u16::from(area.width >= 24);
+    if area.width < 32
+        || area.height < 8
+        || (matches!(navigation.view, View::Network | View::Disk)
+            && (area.width < 38 || area.height < 12))
+    {
+        compact::specialized(colors, frame, state, metrics, context, navigation);
+        return;
+    }
+    let inset = 1;
     let area = Rect::new(area.x + inset, area.y, area.width - 2 * inset, area.height);
     let mut title = vec![Span::styled("norra", colors.label())];
 
@@ -135,20 +143,14 @@ pub(super) fn render(
         }
     }
     line(frame, area, area.y, title);
-    if area.height < 3 {
-        return;
-    }
+
     let footer = area.bottom() - 1;
     horizontal(frame, area, area.y + 1, colors.separator);
-    if area.height >= 5 {
-        horizontal(frame, area, footer - 1, colors.separator);
-    }
+    horizontal(frame, area, footer - 1, colors.separator);
     let can_select = matches!(navigation.view, View::Network | View::Disk)
         && (devices(navigation.view, metrics).is_some_and(|devices| !devices.devices.is_empty()));
     draw_footer_with(colors, frame, area, footer, context, can_select);
-    if area.height < 8 || area.width < 24 {
-        return;
-    }
+
     let body = Rect::new(area.x, area.y + 2, area.width, area.height - 4);
     match navigation.view {
         View::Cpu => cpu(colors, frame, body, metrics, navigation.cpu_offset, display),

@@ -84,6 +84,7 @@ pub enum Action {
     Columns,
     Details,
     Signal,
+    Tree,
     Settings,
     Confirm,
     Left,
@@ -186,6 +187,23 @@ pub const GROUPS: &[ShortcutGroup] = {
                 ),
                 process(Enter, Action::Details, "Enter", "Details"),
                 process(Char('k'), Action::Signal, "k", "Signal"),
+                process(Char('t'), Action::Tree, "t", "Tree"),
+                shortcut(
+                    KeyCode::Left,
+                    Action::Left,
+                    Scope::ProcessScreen,
+                    "←",
+                    "Collapse branch",
+                    false,
+                ),
+                shortcut(
+                    KeyCode::Right,
+                    Action::Right,
+                    Scope::ProcessScreen,
+                    "→",
+                    "Expand branch",
+                    false,
+                ),
                 confirm(Context::Search, "Apply"),
                 shortcut(
                     Backspace,
@@ -316,13 +334,14 @@ fn shortcuts(context: Context) -> impl Iterator<Item = &'static Shortcut> {
 }
 
 pub fn footer(context: Context) -> impl Iterator<Item = &'static Shortcut> {
-    const ORDER: [Action; 12] = [
+    const ORDER: [Action; 13] = [
         Action::Help,
         Action::Search,
         Action::Sort,
         Action::Columns,
         Action::Details,
         Action::Signal,
+        Action::Tree,
         Action::Views,
         Action::Open,
         Action::Settings,

@@ -20,7 +20,12 @@ pub(super) fn draw_footer_with(
 ) {
     let screen = frame.area();
     let mut hints: Vec<_> = interaction::footer(context)
-        .filter(|s| s.action != interaction::Action::Details || area.width >= 88)
+        .filter(|s| {
+            !matches!(
+                s.action,
+                interaction::Action::Details | interaction::Action::Tree
+            ) || area.width >= 88
+        })
         .filter(|shortcut| {
             context != Context::Signal
                 || shortcut.action != interaction::Action::Confirm

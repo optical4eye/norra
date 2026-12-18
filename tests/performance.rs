@@ -16,6 +16,7 @@ fn process_search_sort_and_cached_access() {
             .map(|i| {
                 let name = if i % 4 == 0 { "Helper" } else { "Worker" };
                 Process {
+                    parent_pid: if i == 0 { 0 } else { (i - 1) / 4 + 10 },
                     id: ProcessId {
                         pid: i + 10,
                         started: 1,
@@ -33,12 +34,17 @@ fn process_search_sort_and_cached_access() {
             processes,
             ..Default::default()
         };
-        for (sort, query, expected) in [
-            (Sort::Cpu, "helper", count / 4),
-            (Sort::Command, "", count),
-            (Sort::Command, "helper", count / 4),
+        for (sort, query, tree, expected) in [
+            (Sort::Cpu, "", false, count),
+            (Sort::Cpu, "", true, count),
+            (Sort::Cpu, "helper", false, count / 4),
+            (Sort::Command, "", false, count),
+            (Sort::Command, "helper", false, count / 4),
         ] {
             let mut ui = ProcessUi::default();
+            if tree {
+                ui.toggle_tree();
+            }
             ui.preferences.sort = sort;
             ui.query = query.into();
             let start = Instant::now();
@@ -56,7 +62,7 @@ fn process_search_sort_and_cached_access() {
             }
             let cached = cached_start.elapsed() / RUNS;
             println!(
-                "{count} processes, sort={sort:?}, query={query:?}, rebuild={rebuild:?}, cached 30 rows={cached:?}"
+                "{count} processes, tree={tree}, sort={sort:?}, query={query:?}, rebuild={rebuild:?}, cached 30 rows={cached:?}"
             );
         }
     }

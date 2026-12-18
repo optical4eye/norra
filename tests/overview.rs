@@ -385,6 +385,7 @@ fn live_apple_hardware_populates_overview_cards() {
             used_kib: 4_194_304,
         }),
         apple: Some(std::sync::Arc::new(AppleHardware {
+            fan_rpm: Vec::new(),
             chip_name: Some("Apple M4 Pro".to_owned()),
             uptime: Some(7930),
             cpu: Sensors {
@@ -843,5 +844,76 @@ fn repeated_resizes_restore_each_view_without_stale_cells() {
             );
         }
         assert_eq!(terminal.backend().buffer(), &original, "{label}");
+    }
+}
+
+#[test]
+fn overview_fan_speeds_include_zero_and_disappear_without_sensors() {
+    let mut snapshot = fixtures::snapshot();
+    let nav = Navigation::default();
+    for speeds in [vec![0], vec![1320, 1450], vec![]] {
+        std::sync::Arc::get_mut(snapshot.apple.as_mut().unwrap())
+            .unwrap()
+            .fan_rpm = speeds.clone();
+        for (w, h) in [(72, 22), (120, 40), (40, 10)] {
+            let screen = screen_with(w, h, &overview_state(), &nav, Some(&snapshot));
+            assert!(screen.contains("CPU") && screen.contains("20"));
+            match speeds.len() {
+                0 => assert!(!screen.contains("RPM") && !screen.contains("Fan ")),
+                1 => assert!(screen.contains("Fan 0 RPM")),
+                _ => assert!(screen.contains("Fan 1320/1450 RPM")),
+            }
+        }
+    }
+}
+
+#[test]
+fn tree_indentation_and_collapsing_work_in_both_process_tables() {
+    let mut snapshot = fixtures::snapshot();
+    snapshot.processes[1].parent_pid = snapshot.processes[0].id.pid;
+    let mut nav = Navigation::default();
+    nav.processes.toggle_tree();
+    for view in [View::Overview, View::Processes] {
+        nav.view = view;
+        let screen = screen_with(120, 40, &overview_state(), &nav, Some(&snapshot));
+        assert!(screen.contains("TREE") && screen.contains("▾ Safari"));
+        assert!(screen.contains("└ WindowServer"));
+        nav.processes.set_expanded(&snapshot, 0, false);
+        let screen = screen_with(120, 40, &overview_state(), &nav, Some(&snapshot));
+        assert!(screen.contains("▸ Safari") && !screen.contains("WindowServer"));
+        nav.processes.set_expanded(&snapshot, 0, true);
+    }
+}
+
+#[test]
+fn compact_mode_preserves_load_traffic_and_processes() {
+    let state = overview_state();
+    let mut nav = Navigation::default();
+    for (w, h) in [(40, 10), (71, 22), (120, 16)] {
+        let screen = render_navigation(w, h, &state, &nav);
+        for label in ["CPU 20%", "Mem 54%", "GPU 42%", "Net ↓", "Disk R", "Safari"] {
+            assert!(
+                screen.contains(label),
+                "{label} missing at {w}x{h}\\n{screen}"
+            );
+        }
+        assert!(!screen.contains("P-cores"));
+    }
+    nav.display.gpu = false;
+    assert!(!render_navigation(40, 10, &state, &nav).contains("GPU"));
+    nav.display.gpu = true;
+    for (view, needle) in [
+        (View::Cpu, "20%"),
+        (View::Memory, "54%"),
+        (View::Gpu, "42%"),
+        (View::Network, "↓"),
+        (View::Disk, "R36M"),
+        (View::Processes, "Safari"),
+    ] {
+        nav.view = view;
+        assert!(
+            render_navigation(16, 5, &state, &nav).contains(needle),
+            "{view:?}"
+        );
     }
 }

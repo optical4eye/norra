@@ -3,6 +3,7 @@ use std::{collections::HashMap, time::Instant};
 use super::{Process, ProcessId, TaskCounts};
 
 pub(super) struct Reading {
+    pub parent_pid: u32,
     pub uid: u32,
     pub threads: Option<(u32, bool)>,
     pub id: ProcessId,
@@ -57,6 +58,7 @@ impl Sampler {
                         super::account_name(reading.uid).unwrap_or_else(|| reading.uid.to_string()),
                     ),
                     id: reading.id,
+                    parent_pid: reading.parent_pid,
                     command: if reading.command.contains(char::is_control) {
                         reading.command.replace(char::is_control, "�")
                     } else {
@@ -87,6 +89,7 @@ mod tests {
 
     fn record(pid: u32, started: u64, cpu_ns: u64) -> Reading {
         Reading {
+            parent_pid: 0,
             threads: None,
             id: ProcessId { pid, started },
             uid: 1000,

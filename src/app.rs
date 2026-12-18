@@ -144,7 +144,7 @@ impl App {
 
     pub(crate) fn update(&mut self, latest: Snapshot) {
         let ui = &self.navigation.processes;
-        if ui.query.is_empty() && ui.preferences.sort == Sort::Cpu && ui.preferences.descending {
+        if ui.direct_order() {
             let previous = self
                 .snapshot
                 .processes
@@ -261,7 +261,14 @@ impl App {
             || navigation.processes.modal.is_some()
             || matches!(
                 action,
-                Action::Search | Action::Sort | Action::Columns | Action::Details | Action::Signal
+                Action::Search
+                    | Action::Sort
+                    | Action::Columns
+                    | Action::Details
+                    | Action::Signal
+                    | Action::Tree
+                    | Action::Left
+                    | Action::Right
             )
             || action == Action::Back
                 && matches!(navigation.view, View::Overview | View::Processes)
@@ -548,6 +555,7 @@ mod tests {
 
     fn process(pid: u32, started: u64) -> Process {
         Process {
+            parent_pid: 0,
             id: ProcessId { pid, started },
             user: None,
             command: String::new(),
@@ -556,6 +564,43 @@ mod tests {
             memory_bytes: None,
             disk_bytes: None,
         }
+    }
+
+    #[test]
+    fn tree_keys_keep_process_identity_across_views_and_refresh() {
+        use crossterm::event::KeyCode::*;
+        let mut app = test_app();
+        let sample = || {
+            let mut child = process(42, 2);
+            child.parent_pid = 1;
+            Snapshot {
+                processes: vec![child, process(1, 1), process(7, 3)],
+                ..Default::default()
+            }
+        };
+        app.update(sample());
+        app.input(key(Char('t')), 100, 30);
+        assert_eq!(app.state.selected, 1);
+        app.input(key(Up), 100, 30);
+        app.input(key(Left), 100, 30);
+        app.input(key(Char('7')), 100, 30);
+        let mut latest = sample();
+        latest.processes.swap(1, 2);
+        app.update(latest);
+        assert_eq!(
+            process_ui::items(&app.navigation.processes, &app.snapshot).len(),
+            2
+        );
+        assert_eq!(app.state.selected, 1);
+        app.input(key(Right), 100, 30);
+        app.input(key(Down), 100, 30);
+        app.input(key(Char('k')), 100, 30);
+        assert!(
+            matches!(&app.navigation.processes.modal, Some(Modal::Signal {target, ..}) if target.id.pid == 42)
+        );
+        app.input(key(Esc), 100, 30);
+        app.input(key(Char('t')), 100, 30);
+        assert_eq!(app.state.selected, 0);
     }
 
     #[test]
