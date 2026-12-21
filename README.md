@@ -24,8 +24,6 @@ brew tap optical4eye/norra
 brew install optical4eye/norra/norra
 ```
 
-Homebrew installation will become available after the first stable release.
-
 ### Usage
 
 ```sh
