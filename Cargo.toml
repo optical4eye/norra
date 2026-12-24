@@ -6,7 +6,7 @@ license = "MIT"
 description = "A terminal system monitor"
 
 [dependencies]
-libc = "=0.2.191"
+libc = "=0.2.192"
 clap = { version = "=4.6.10", features = ["derive"] }
 clap_complete = "=4.6.12"
 crossterm = "=0.29.0"
